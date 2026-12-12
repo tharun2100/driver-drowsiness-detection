@@ -131,3 +131,25 @@ The standalone webcam preview remains available:
 ```powershell
 .\.venv\Scripts\python.exe .\detector.py
 ```
+
+## Stage 6: drowsiness acknowledgment and rest guidance
+
+When dashboard monitoring first enters **Drowsy**, the app latches an
+acknowledgment requirement and starts an escalating repeating tone (when
+audio playback is available). The high-contrast **I Am Awake — Stop Alarm**
+control clears the latch, stops the tone, records an `awake_acknowledged`
+event with its response delay, and resets the active eye-closure timer.
+Stopping monitoring also clears the latch and closes the alarm.
+
+The status and session summary include a rolling 10-minute fatigue pattern:
+
+- **Moderate** after at least one drowsy event, three yawns, or one slow
+  acknowledgment (10 seconds or longer).
+- **High** after two drowsy events, two slow acknowledgments, or one drowsy
+  event plus three yawns. The dashboard recommends stopping at a safe location
+  for a 15–20 minute rest.
+- **Normal** when no repeated fatigue pattern is detected.
+
+These are heuristic prompts, not a medical assessment or guarantee of
+fitness to drive. If drowsy, stop somewhere safe rather than relying on an
+acknowledgment or alarm to continue driving.

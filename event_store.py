@@ -8,13 +8,15 @@ import sqlite3
 import threading
 import uuid
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 
 LOGGER = logging.getLogger(__name__)
 WARNING_TYPES = ("Drowsy", "Yawning", "Distracted")
+FATIGUE_WINDOW_MINUTES = 10
+SLOW_ACK_SECONDS = 10.0
 
 
 def utc_timestamp() -> str:
@@ -82,6 +84,28 @@ class EventStore:
             pitch,
         )
         self._enqueue("warning", values)
+
+    def record_acknowledgement(
+        self,
+        session_id: str,
+        response_delay_seconds: float,
+        ear: float | None,
+        mar: float | None,
+        yaw: float | None,
+        pitch: float | None,
+    ) -> None:
+        self._enqueue(
+            "acknowledgement",
+            (
+                session_id,
+                utc_timestamp(),
+                max(0.0, response_delay_seconds),
+                ear,
+                mar,
+                yaw,
+                pitch,
+            ),
+        )
 
     def _enqueue(self, operation: str, values: tuple[Any, ...]) -> None:
         if self._closed:
@@ -183,6 +207,15 @@ class EventStore:
                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                         values,
                     )
+                elif operation == "acknowledgement":
+                    session_id, timestamp, delay, ear, mar, yaw, pitch = values
+                    connection.execute(
+                        """INSERT INTO events(
+                               session_id, timestamp, event_type, duration_seconds,
+                               ear, mar, yaw, pitch
+                           ) VALUES (?, ?, 'awake_acknowledged', ?, ?, ?, ?, ?)""",
+                        (session_id, timestamp, delay, ear, mar, yaw, pitch),
+                    )
                 else:
                     raise ValueError(f"Unknown event-store operation: {operation}")
                 connection.commit()
@@ -265,6 +298,73 @@ class EventStore:
             "total_warnings": sum(counts.values()),
             "counts": counts,
             "durations_seconds": durations,
+        }
+
+    def fatigue_analysis(
+        self,
+        session_id: str | None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        current_time = now or datetime.now(timezone.utc)
+        if current_time.tzinfo is None:
+            current_time = current_time.replace(tzinfo=timezone.utc)
+        cutoff = (current_time - timedelta(minutes=FATIGUE_WINDOW_MINUTES)).isoformat(
+            timespec="milliseconds"
+        )
+        counts = {warning: 0 for warning in WARNING_TYPES}
+        counts["slow_acknowledgements"] = 0
+        if session_id is not None:
+            with closing(self._read_connection()) as connection:
+                rows = connection.execute(
+                    """SELECT event_type, duration_seconds FROM events
+                       WHERE session_id = ? AND timestamp >= ?
+                         AND event_type IN (
+                             'Drowsy', 'Yawning', 'Distracted',
+                             'awake_acknowledged'
+                         )""",
+                    (session_id, cutoff),
+                ).fetchall()
+            for row in rows:
+                event_type = row["event_type"]
+                if event_type in WARNING_TYPES:
+                    counts[event_type] += 1
+                elif (
+                    event_type == "awake_acknowledged"
+                    and (row["duration_seconds"] or 0.0) >= SLOW_ACK_SECONDS
+                ):
+                    counts["slow_acknowledgements"] += 1
+
+        drowsy = counts["Drowsy"]
+        yawns = counts["Yawning"]
+        slow_acknowledgements = counts["slow_acknowledgements"]
+        if (
+            drowsy >= 2
+            or slow_acknowledgements >= 2
+            or (drowsy >= 1 and yawns >= 3)
+        ):
+            level = "High"
+            recommendation = (
+                "Stop driving at the next safe location and take a 15–20 minute "
+                "rest; do not continue if you still feel drowsy."
+            )
+        elif drowsy >= 1 or yawns >= 3 or slow_acknowledgements >= 1:
+            level = "Moderate"
+            recommendation = (
+                "Plan a safe break soon. Park, stretch, hydrate, and reassess "
+                "before continuing."
+            )
+        else:
+            level = "Normal"
+            recommendation = (
+                "No repeated fatigue pattern detected in the last 10 minutes. "
+                "Continue taking regular breaks."
+            )
+
+        return {
+            "fatigue_level": level,
+            "rest_recommendation": recommendation,
+            "window_minutes": FATIGUE_WINDOW_MINUTES,
+            "counts": counts,
         }
 
     def export_rows(self, session_id: str | None = None) -> list[dict[str, Any]]:

@@ -8,6 +8,8 @@ const startButton = document.querySelector("#start-button");
 const stopButton = document.querySelector("#stop-button");
 const audioToggle = document.querySelector("#audio-toggle");
 const lowLightToggle = document.querySelector("#low-light-toggle");
+const awakeAckBanner = document.querySelector("#awake-ack-banner");
+const awakeAckButton = document.querySelector("#awake-ack-button");
 let lowLightPreferenceDirty = false;
 const summaryTotal = document.querySelector("#summary-total");
 const recentEvents = document.querySelector("#recent-events");
@@ -15,6 +17,13 @@ const countFields = {
   Drowsy: document.querySelector("#count-drowsy"),
   Yawning: document.querySelector("#count-yawning"),
   Distracted: document.querySelector("#count-distracted"),
+};
+const fatigueFields = {
+  level: document.querySelector("#fatigue-level"),
+  recommendation: document.querySelector("#rest-recommendation"),
+  drowsy: document.querySelector("#fatigue-drowsy"),
+  yawning: document.querySelector("#fatigue-yawning"),
+  slowAcks: document.querySelector("#fatigue-slow-acks"),
 };
 
 const fields = {
@@ -47,6 +56,7 @@ function updateDashboard(state) {
   startButton.disabled = state.running;
   stopButton.disabled = !state.running;
   lowLightToggle.disabled = state.running;
+  awakeAckBanner.hidden = !state.awake_ack_required;
   fields.ear.textContent = formatNumber(state.ear);
   fields.mar.textContent = formatNumber(state.mar);
   fields.yaw.textContent = formatNumber(state.yaw, 1);
@@ -67,6 +77,7 @@ function updateDashboard(state) {
   const error = state.error || state.audio_error || state.event_log_error;
   errorMessage.textContent = error || "";
   errorMessage.hidden = !error;
+  updateFatigue(state);
 
   if (state.running && videoFeed.hidden) {
     videoFeed.src = `/video_feed?session=${Date.now()}`;
@@ -77,6 +88,17 @@ function updateDashboard(state) {
     videoFeed.hidden = true;
     videoPlaceholder.hidden = false;
   }
+}
+
+function updateFatigue(report) {
+  const level = report.fatigue_level || "Normal";
+  fatigueFields.level.textContent = level;
+  fatigueFields.level.className = `fatigue-level fatigue-${level.toLowerCase()}`;
+  fatigueFields.recommendation.textContent = report.rest_recommendation
+    || "Continue taking regular breaks.";
+  fatigueFields.drowsy.textContent = report.counts?.Drowsy || 0;
+  fatigueFields.yawning.textContent = report.counts?.Yawning || 0;
+  fatigueFields.slowAcks.textContent = report.counts?.slow_acknowledgements || 0;
 }
 
 async function requestJson(url, options = {}) {
@@ -122,6 +144,21 @@ audioToggle.addEventListener("change", async () => {
     }));
   } catch (error) {
     showError(error);
+  }
+});
+
+awakeAckButton.addEventListener("click", async () => {
+  awakeAckButton.disabled = true;
+  try {
+    updateDashboard(await requestJson("/api/acknowledge", {
+      method: "POST",
+      body: "{}",
+    }));
+    await refreshReport();
+  } catch (error) {
+    showError(error);
+  } finally {
+    awakeAckButton.disabled = false;
   }
 });
 
@@ -182,6 +219,7 @@ async function refreshReport() {
       requestJson("/api/events?limit=30"),
     ]);
     summaryTotal.textContent = summaryResponse.total_warnings;
+    updateFatigue(summaryResponse);
     for (const [status, element] of Object.entries(countFields)) {
       element.textContent = summaryResponse.counts[status] || 0;
     }

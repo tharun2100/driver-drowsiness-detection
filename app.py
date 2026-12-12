@@ -75,6 +75,11 @@ class MonitorService:
         self._brightness: float | None = None
         self._low_light = False
         self._enhancement_applied = False
+        self._awake_ack_required = False
+        self._drowsy_started_monotonic: float | None = None
+        self._ack_reset_event = threading.Event()
+        self._ack_response_delay_seconds: float | None = None
+        self._alarm_audio: AudioAlert | None = None
 
     def snapshot(self) -> dict[str, Any]:
         with self._condition:
@@ -105,6 +110,8 @@ class MonitorService:
                 "low_light": self._low_light,
                 "low_light_enhancement": self._session_config.low_light_enhancement,
                 "enhancement_applied": self._enhancement_applied,
+                "awake_ack_required": self._awake_ack_required,
+                "ack_response_delay_seconds": self._ack_response_delay_seconds,
             }
 
     def start(
@@ -141,6 +148,11 @@ class MonitorService:
             self._brightness = None
             self._low_light = False
             self._enhancement_applied = False
+            self._awake_ack_required = False
+            self._drowsy_started_monotonic = None
+            self._ack_response_delay_seconds = None
+            self._ack_reset_event.clear()
+            self._alarm_audio = None
             self._session_id = self.event_store.start_session()
             self._thread = threading.Thread(
                 target=self._run,
@@ -177,10 +189,61 @@ class MonitorService:
             self._condition.notify_all()
             return self.snapshot()
 
+    def acknowledge_awake(self) -> tuple[dict[str, Any], bool]:
+        with self._condition:
+            if not self._awake_ack_required:
+                return self.snapshot(), False
+            now = time.monotonic()
+            started_at = self._drowsy_started_monotonic
+            delay = max(0.0, now - started_at) if started_at is not None else 0.0
+            session_id = self._session_id
+            metrics = self._metrics
+            alarm = self._alarm_audio
+            self._awake_ack_required = False
+            self._drowsy_started_monotonic = None
+            self._ack_response_delay_seconds = delay
+            self._eye_closed_seconds = 0.0
+            self._ack_reset_event.set()
+            self._condition.notify_all()
+
+        if alarm is not None:
+            alarm.stop_alarm()
+        if session_id is not None:
+            try:
+                self.event_store.record_acknowledgement(
+                    session_id,
+                    delay,
+                    metrics.ear if metrics else None,
+                    metrics.mar if metrics else None,
+                    metrics.yaw_degrees if metrics else None,
+                    metrics.pitch_degrees if metrics else None,
+                )
+            except RuntimeError as exc:
+                LOGGER.exception("Could not enqueue awake acknowledgment event")
+                with self._condition:
+                    self._event_log_error = str(exc)
+                    self._condition.notify_all()
+        return self.snapshot(), True
+
     def session_summary(self) -> dict[str, Any]:
         with self._condition:
             session_id = self._session_id
         return self.event_store.summary(session_id)
+
+    def status_report(self) -> dict[str, Any]:
+        state = self.snapshot()
+        return {
+            **state,
+            **self.event_store.fatigue_analysis(state["session_id"]),
+        }
+
+    def session_report(self) -> dict[str, Any]:
+        with self._condition:
+            session_id = self._session_id
+        return {
+            **self.event_store.summary(session_id),
+            **self.event_store.fatigue_analysis(session_id),
+        }
 
     def recent_events(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._condition:
@@ -248,8 +311,16 @@ class MonitorService:
     def _run(self) -> None:
         camera: Any | None = None
         audio: AudioAlert | None = None
-        audio_active = False
         try:
+            try:
+                audio = self._audio_factory()
+            except RuntimeError as exc:
+                LOGGER.exception("Drowsiness alarm audio is unavailable")
+                with self._condition:
+                    self._audio_error = str(exc)
+                    self._condition.notify_all()
+            with self._condition:
+                self._alarm_audio = audio
             with self._condition:
                 session_config = self._session_config
             with self._landmarker_factory(session_config) as landmarker:
@@ -273,6 +344,14 @@ class MonitorService:
                     duration_seconds: float,
                     metrics: FaceMetrics | None,
                 ) -> None:
+                    if event_type == "Drowsy":
+                        with self._condition:
+                            if not self._awake_ack_required:
+                                self._awake_ack_required = True
+                                self._drowsy_started_monotonic = time.monotonic()
+                                if audio is not None:
+                                    audio.start_alarm()
+                                self._condition.notify_all()
                     try:
                         self.event_store.record_warning(
                             session_id,
@@ -290,6 +369,10 @@ class MonitorService:
                             self._condition.notify_all()
 
                 while not self._stop_event.is_set():
+                    if self._ack_reset_event.is_set():
+                        self._ack_reset_event.clear()
+                        monitor.reset_eye_closure()
+                        previous_status = "Alert"
                     success, frame = camera.read()
                     if not success:
                         if self._stop_event.is_set():
@@ -305,21 +388,7 @@ class MonitorService:
                     elapsed = now - start_time
                     fps = frame_count / elapsed if elapsed > 0 else 0.0
 
-                    requested_audio = self._audio_requested()
-                    if requested_audio and not audio_active:
-                        try:
-                            audio = self._audio_factory()
-                            audio_active = True
-                        except RuntimeError as exc:
-                            with self._condition:
-                                self._audio_error = str(exc)
-                                self._audio_enabled = False
-                                self._condition.notify_all()
-                    elif not requested_audio and audio_active:
-                        if audio is not None:
-                            audio.close()
-                        audio = None
-                        audio_active = False
+                    optional_audio = audio if self._audio_requested() else None
 
                     output = self._frame_processor(
                         frame,
@@ -328,7 +397,7 @@ class MonitorService:
                         timestamp_ms,
                         now,
                         fps,
-                        audio,
+                        optional_audio,
                         previous_status,
                         log_warning,
                         session_config,
@@ -357,6 +426,12 @@ class MonitorService:
                     with self._condition:
                         self._event_log_error = str(exc)
                     cleanup_errors.append(f"Could not log session stop: {exc}")
+            if audio is not None:
+                try:
+                    audio.stop_alarm()
+                except Exception as exc:
+                    LOGGER.exception("Could not stop the drowsiness alarm")
+                    cleanup_errors.append(f"Could not stop drowsiness alarm: {exc}")
             if camera is not None:
                 try:
                     camera.release()
@@ -370,6 +445,9 @@ class MonitorService:
                     LOGGER.exception("Could not close the audio alert cleanly")
                     cleanup_errors.append(f"Could not close audio alerts: {exc}")
             with self._condition:
+                self._awake_ack_required = False
+                self._drowsy_started_monotonic = None
+                self._alarm_audio = None
                 if cleanup_errors:
                     cleanup_message = "; ".join(cleanup_errors)
                     self._error = (
@@ -395,12 +473,15 @@ def create_app(monitor: MonitorService | None = None) -> Flask:
 
     @flask_app.get("/api/status")
     def status() -> Response:
-        return jsonify(service.snapshot())
+        try:
+            return jsonify(service.status_report())
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 503
 
     @flask_app.get("/api/summary")
     def summary() -> Response:
         try:
-            return jsonify(service.session_summary())
+            return jsonify(service.session_report())
         except RuntimeError as exc:
             return jsonify({"error": str(exc)}), 503
 
@@ -473,6 +554,16 @@ def create_app(monitor: MonitorService | None = None) -> Flask:
             return jsonify(service.stop())
         except TimeoutError as exc:
             return jsonify({"error": str(exc), **service.snapshot()}), 503
+
+    @flask_app.post("/api/acknowledge")
+    def acknowledge() -> tuple[Response, int] | Response:
+        state, acknowledged = service.acknowledge_awake()
+        if not acknowledged:
+            return jsonify({"error": "No awake acknowledgment is currently required.", **state}), 409
+        try:
+            return jsonify(service.status_report())
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc), **state}), 503
 
     @flask_app.post("/api/audio")
     def set_audio() -> tuple[Response, int] | Response:

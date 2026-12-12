@@ -106,6 +106,17 @@ class SafetyMonitorTests(unittest.TestCase):
         monitor.update(combined, 0.0)
         self.assertEqual(monitor.update(combined, 1.3).status, "Drowsy")
 
+    def test_awake_acknowledgment_resets_eye_closure_timer(self) -> None:
+        closed = self.metrics(ear=0.1)
+        self.monitor.update(closed, 0.0)
+        self.assertEqual(self.monitor.update(closed, 0.8).eye_closed_seconds, 0.8)
+
+        self.monitor.reset_eye_closure()
+        restarted = self.monitor.update(closed, 1.0)
+
+        self.assertEqual(restarted.status, "Alert")
+        self.assertEqual(restarted.eye_closed_seconds, 0.0)
+
 
 class LandmarkerConfigTests(unittest.TestCase):
     def test_face_presence_and_tracking_confidence_are_strict(self) -> None:

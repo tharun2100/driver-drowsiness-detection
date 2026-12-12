@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import math
 import os
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 
 import cv2
 import mediapipe as mp
@@ -23,6 +25,7 @@ from mediapipe.tasks.python.components.containers import NormalizedLandmark
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
+LOGGER = logging.getLogger(__name__)
 MODEL_PATH = PROJECT_DIR / "models" / "face_landmarker.task"
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/face_landmarker/"
@@ -357,6 +360,10 @@ class SafetyMonitor:
 
         return MonitorResult(status, eye_duration, yawn_duration, away_duration)
 
+    def reset_eye_closure(self) -> None:
+        """Reset the active closure timer after an awake acknowledgment."""
+        self._closed_since = None
+
 
 def draw_eye_and_mouth_landmarks(
     frame: np.ndarray, face_landmarks: Sequence[NormalizedLandmark]
@@ -386,7 +393,7 @@ def draw_eye_and_mouth_landmarks(
 
 
 class AudioAlert:
-    """Play a short tone when the primary monitor status enters a warning."""
+    """Play optional warning tones and a repeating drowsiness alarm."""
 
     def __init__(self) -> None:
         try:
@@ -394,26 +401,83 @@ class AudioAlert:
         except ImportError as exc:
             raise RuntimeError(f"Could not import pygame for audio alerts: {exc}") from exc
         try:
-            pygame.mixer.init(frequency=22050, size=-16, channels=1)
+            pygame.mixer.init(frequency=22050, size=-16, channels=2)
         except pygame.error as exc:
             raise RuntimeError(f"Could not initialize pygame audio alerts: {exc}") from exc
-        sample_count = int(22050 * 0.3)
-        samples = np.arange(sample_count, dtype=np.float64)
-        wave = 0.35 * np.sin(2.0 * np.pi * 880.0 * samples / 22050)
-        stereo_wave = np.column_stack((wave, wave))
         self._pygame = pygame
         try:
-            self._sound = pygame.sndarray.make_sound(
-                np.asarray(stereo_wave * 32767, dtype=np.int16)
-            )
-        except pygame.error as exc:
+            self._sound = self._make_sound(880, 0.3)
+            self._alarm_sounds = [
+                self._make_sound(frequency, duration)
+                for frequency, duration in ((740, 0.18), (880, 0.24), (1040, 0.3))
+            ]
+        except (pygame.error, ValueError) as exc:
             pygame.mixer.quit()
-            raise RuntimeError(f"Could not create pygame alert tone: {exc}") from exc
+            raise RuntimeError(f"Could not create pygame alert tones: {exc}") from exc
+        self._alarm_requested = threading.Event()
+        self._closed = threading.Event()
+        self._channel_lock = threading.Lock()
+        self._channel: Any | None = None
+        self._alarm_thread = threading.Thread(
+            target=self._alarm_loop,
+            name="drowsiness-alarm",
+            daemon=True,
+        )
+        self._alarm_thread.start()
+
+    @staticmethod
+    def _make_sound(frequency: int, duration: float) -> Any:
+        import pygame
+
+        sample_rate = 22050
+        samples = np.arange(int(sample_rate * duration), dtype=np.float64)
+        wave = 0.45 * np.sin(2.0 * np.pi * frequency * samples / sample_rate)
+        stereo_wave = np.column_stack((wave, wave))
+        return pygame.sndarray.make_sound(
+            np.asarray(stereo_wave * 32767, dtype=np.int16)
+        )
 
     def play(self) -> None:
         self._sound.play()
 
+    def start_alarm(self) -> None:
+        if not self._closed.is_set():
+            self._alarm_requested.set()
+
+    def stop_alarm(self) -> None:
+        self._alarm_requested.clear()
+        with self._channel_lock:
+            if self._channel is not None:
+                self._channel.stop()
+                self._channel = None
+
+    def _alarm_loop(self) -> None:
+        alarm_count = 0
+        while not self._closed.is_set():
+            if not self._alarm_requested.wait(timeout=0.1):
+                alarm_count = 0
+                continue
+            if self._closed.is_set() or not self._alarm_requested.is_set():
+                continue
+
+            sound_index = min(alarm_count // 3, len(self._alarm_sounds) - 1)
+            try:
+                channel = self._alarm_sounds[sound_index].play()
+            except self._pygame.error:
+                LOGGER.exception("Could not play drowsiness alarm tone")
+                self._alarm_requested.clear()
+                continue
+            with self._channel_lock:
+                self._channel = channel
+            self._closed.wait(max(0.55, 1.1 - sound_index * 0.18))
+            alarm_count += 1
+
     def close(self) -> None:
+        self.stop_alarm()
+        self._closed.set()
+        self._alarm_thread.join(timeout=2.0)
+        if self._alarm_thread.is_alive():
+            raise TimeoutError("The drowsiness alarm thread did not stop in time.")
         self._pygame.mixer.quit()
 
 
@@ -554,6 +618,7 @@ def process_frame(
         audio_alert is not None
         and result.status in WARNING_STATUSES
         and result.status != previous_status
+        and not (result.status == "Drowsy" and warning_callback is not None)
     ):
         audio_alert.play()
     if (

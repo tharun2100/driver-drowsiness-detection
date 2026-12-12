@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from typing import Callable
 from unittest.mock import patch
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
@@ -49,11 +50,21 @@ class FakeAudio:
     def __init__(self) -> None:
         self.closed = False
         self.play_count = 0
+        self.alarm_active = False
+        self.alarm_start_count = 0
 
     def play(self) -> None:
         self.play_count += 1
 
+    def start_alarm(self) -> None:
+        self.alarm_active = True
+        self.alarm_start_count += 1
+
+    def stop_alarm(self) -> None:
+        self.alarm_active = False
+
     def close(self) -> None:
+        self.stop_alarm()
         self.closed = True
 
 
@@ -97,14 +108,16 @@ class MonitorAppTests(unittest.TestCase):
             config: DetectionConfig,
             _preprocessor: object,
         ) -> FrameOutput:
+            nonlocal warning_emitted
             if audio is not None:
                 audio.play()
             metrics = FaceMetrics(0.29, 0.18, 1.5, -2.0)
-            if self.emit_warning and previous_status != "Drowsy":
+            if self.emit_warning and not warning_emitted:
                 warning_callback("Drowsy", 1.1, metrics)
+                warning_emitted = True
             result = (
                 MonitorResult("Drowsy", 1.1, 0.0, 0.0)
-                if self.emit_warning
+                if self.emit_warning and warning_emitted
                 else MonitorResult("Alert", 0.0, 0.0, 0.0)
             )
             return FrameOutput(
@@ -116,6 +129,7 @@ class MonitorAppTests(unittest.TestCase):
                 enhancement_applied=config.low_light_enhancement,
             )
 
+        warning_emitted = False
         self.service = MonitorService(
             camera_factory=camera_factory,
             landmarker_factory=landmarker_factory,
@@ -181,6 +195,9 @@ class MonitorAppTests(unittest.TestCase):
         self.assertTrue(status["low_light"])
         self.assertTrue(status["low_light_enhancement"])
         self.assertTrue(status["enhancement_applied"])
+        self.assertFalse(status["awake_ack_required"])
+        self.assertIn(status["fatigue_level"], {"Normal", "Moderate", "High"})
+        self.assertTrue(status["rest_recommendation"])
         self.assertIsNotNone(self.audio)
         self.assertGreater(self.audio.play_count, 0)
 
@@ -193,16 +210,13 @@ class MonitorAppTests(unittest.TestCase):
         audio_off = self.client.post("/api/audio", json={"enabled": False})
         self.assertEqual(audio_off.status_code, 200)
         self.assertFalse(audio_off.get_json()["audio_enabled"])
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and self.audio is not None and not self.audio.closed:
-            time.sleep(0.01)
-        self.assertTrue(self.audio.closed)
         stopped = self.client.post("/api/stop")
         self.assertEqual(stopped.status_code, 200)
         self.assertFalse(stopped.get_json()["running"])
         self.assertEqual(stopped.get_json()["status"], "Stopped")
         self.assertTrue(self.camera.released)
         self.assertTrue(self.landmarker.closed)
+        self.assertTrue(self.audio.closed)
         summary = self.client.get("/api/summary").get_json()
         self.assertEqual(summary["session_id"], stopped.get_json()["session_id"])
         self.assertEqual(summary["counts"]["Drowsy"], 0)
@@ -221,7 +235,6 @@ class MonitorAppTests(unittest.TestCase):
         self.emit_warning = True
         self.client.post("/api/start", json={})
         self._wait_for_frame()
-        stopped = self.client.post("/api/stop").get_json()
 
         events_response = self.client.get("/api/events?limit=10")
         warning_events = [
@@ -231,17 +244,75 @@ class MonitorAppTests(unittest.TestCase):
         ]
         self.assertEqual(len(warning_events), 1)
         warning = warning_events[0]
-        self.assertEqual(warning["session_id"], stopped["session_id"])
         self.assertGreaterEqual(warning["duration_seconds"], 1.0)
         self.assertEqual(warning["ear"], 0.29)
         self.assertEqual(warning["mar"], 0.18)
         self.assertEqual(warning["yaw"], 1.5)
         self.assertEqual(warning["pitch"], -2.0)
+        self.assertIsNotNone(self.audio)
+        self.assertTrue(self.audio.alarm_active)
+        self.assertEqual(self.audio.alarm_start_count, 1)
 
         summary = self.client.get("/api/summary").get_json()
         self.assertEqual(summary["total_warnings"], 1)
         self.assertEqual(summary["counts"]["Drowsy"], 1)
         self.assertGreaterEqual(summary["durations_seconds"]["Drowsy"], 1.0)
+        stopped = self.client.post("/api/stop").get_json()
+        self.assertFalse(self.audio.alarm_active)
+        self.assertTrue(self.audio.closed)
+        self.assertEqual(warning["session_id"], stopped["session_id"])
+
+    def test_acknowledgement_route_clears_latch_stops_alarm_and_logs_delay(self) -> None:
+        self.emit_warning = True
+        self.client.post("/api/start", json={})
+        self._wait_for_frame()
+        self.assertTrue(self.service.snapshot()["awake_ack_required"])
+
+        with patch("app.time.monotonic", return_value=100.0):
+            with self.service._condition:
+                self.service._drowsy_started_monotonic = 90.0
+            response = self.client.post("/api/acknowledge", json={})
+
+        self.assertEqual(response.status_code, 200)
+        state = response.get_json()
+        self.assertFalse(state["awake_ack_required"])
+        self.assertAlmostEqual(state["ack_response_delay_seconds"], 10.0)
+        self.assertFalse(self.audio.alarm_active)
+        self.assertEqual(state["eye_closed_seconds"], 0.0)
+        self.event_store.flush()
+        events = self.client.get("/api/events?limit=20").get_json()["events"]
+        acknowledgements = [
+            event for event in events if event["event_type"] == "awake_acknowledged"
+        ]
+        self.assertEqual(len(acknowledgements), 1)
+        self.assertEqual(acknowledgements[0]["duration_seconds"], 10.0)
+        self.client.post("/api/stop")
+
+    def test_acknowledgement_without_latched_drowsiness_is_rejected(self) -> None:
+        response = self.client.post("/api/acknowledge", json={})
+
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(response.get_json()["awake_ack_required"])
+
+    def test_fatigue_analysis_uses_recent_session_event_patterns(self) -> None:
+        session_id = self.event_store.start_session()
+        self.event_store.record_warning(session_id, "Yawning", 1.2, 0.3, 0.8, 2, 1)
+        self.event_store.record_warning(session_id, "Yawning", 1.1, 0.3, 0.8, 2, 1)
+        self.event_store.record_warning(session_id, "Yawning", 1.0, 0.3, 0.8, 2, 1)
+        moderate = self.event_store.fatigue_analysis(session_id)
+        self.assertEqual(moderate["fatigue_level"], "Moderate")
+        self.assertIn("safe break", moderate["rest_recommendation"])
+
+        self.event_store.record_warning(session_id, "Drowsy", 1.0, 0.1, 0.2, 2, 1)
+        self.event_store.record_warning(session_id, "Drowsy", 1.1, 0.1, 0.2, 2, 1)
+        high = self.event_store.fatigue_analysis(session_id)
+        self.assertEqual(high["fatigue_level"], "High")
+        self.assertIn("safe location", high["rest_recommendation"])
+
+        expired = self.event_store.fatigue_analysis(
+            session_id, now=datetime.now(timezone.utc) + timedelta(minutes=11)
+        )
+        self.assertEqual(expired["fatigue_level"], "Normal")
 
     def test_invalid_audio_options_return_bad_request(self) -> None:
         start = self.client.post("/api/start", json={"audio_enabled": "yes"})
@@ -303,6 +374,7 @@ class MonitorAppTests(unittest.TestCase):
             camera_factory=lambda _index: camera,
             landmarker_factory=lambda _config: landmarker,
             frame_processor=lambda *_args: self.fail("No frame should be processed."),
+            audio_factory=FakeAudio,
             event_store=event_store,
         )
         self.addCleanup(service.stop)

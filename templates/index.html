@@ -31,6 +31,16 @@
         </div>
       </section>
 
+      <section id="awake-ack-banner" class="awake-ack-banner" aria-live="assertive" hidden>
+        <div>
+          <strong>Drowsiness detected</strong>
+          <span>Acknowledge only when it is safe to do so.</span>
+        </div>
+        <button id="awake-ack-button" class="awake-ack-button" type="button">
+          I Am Awake — Stop Alarm
+        </button>
+      </section>
+
       <section class="dashboard" aria-label="Driver monitoring dashboard">
         <article class="video-card panel">
           <div class="panel-heading">
@@ -94,6 +104,25 @@
           </div>
           <p class="disclaimer">Prototype indicators only. Not a substitute for safe driving or certified safety equipment.</p>
         </aside>
+      </section>
+
+      <section class="rest-card panel" aria-label="Rest recommendation">
+        <div class="rest-icon" aria-hidden="true">↗</div>
+        <div class="rest-copy">
+          <p class="eyebrow">FATIGUE PATTERN / LAST 10 MINUTES</p>
+          <div class="rest-heading">
+            <h2>Rest recommendation</h2>
+            <span id="fatigue-level" class="fatigue-level fatigue-normal">Normal</span>
+          </div>
+          <p id="rest-recommendation" class="rest-recommendation">
+            No repeated fatigue pattern detected in the last 10 minutes. Continue taking regular breaks.
+          </p>
+        </div>
+        <div class="fatigue-counts">
+          <span><strong id="fatigue-drowsy">0</strong> drowsy</span>
+          <span><strong id="fatigue-yawning">0</strong> yawns</span>
+          <span><strong id="fatigue-slow-acks">0</strong> slow acknowledgments</span>
+        </div>
       </section>
 
       <section class="session-report panel" aria-label="Session report">
