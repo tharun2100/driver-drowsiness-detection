@@ -3,13 +3,97 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101923">
     <title>Smart Driver Safety System</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+    <script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>
   </head>
   <body>
-    <main>
-      <h1>Smart Driver Safety System</h1>
-      <p>Stage 1 webcam landmark detection is available with <code>detector.py</code>.</p>
-      <p>Flask integration will be added in a later stage.</p>
+    <main class="shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="Smart Driver Safety System home">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <span>DRIVER<span class="brand-accent">GUARD</span></span>
+        </a>
+        <span class="stage-label"><span class="live-dot"></span> LOCAL MONITOR</span>
+      </header>
+
+      <section class="intro">
+        <div>
+          <p class="eyebrow">SMART DRIVER SAFETY SYSTEM / STAGE 3</p>
+          <h1>Stay focused.<br><span>Stay safe.</span></h1>
+          <p class="intro-copy">A local, real-time view of attention and drowsiness cues.</p>
+        </div>
+        <div class="status-card">
+          <span class="eyebrow">CURRENT STATE</span>
+          <span id="status-badge" class="status-badge status-stopped" role="status">Stopped</span>
+          <span id="connection-note" class="muted">Monitoring is off</span>
+        </div>
+      </section>
+
+      <section class="dashboard" aria-label="Driver monitoring dashboard">
+        <article class="video-card panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">CAMERA FEED</p>
+              <h2>Live monitoring</h2>
+            </div>
+            <span class="feed-indicator"><span class="live-dot"></span> <span id="feed-state">OFFLINE</span></span>
+          </div>
+          <div class="video-frame">
+            <img id="video-feed" alt="Live webcam feed with face landmarks" hidden>
+            <div id="video-placeholder" class="video-placeholder">
+              <span class="camera-icon" aria-hidden="true">◉</span>
+              <strong>Camera feed is paused</strong>
+              <span>Start monitoring to view the live analysis.</span>
+            </div>
+            <div class="video-overlay">CAM 01 <span id="video-fps">0.0 FPS</span></div>
+          </div>
+          <div class="controls">
+            <button id="start-button" class="button button-primary" type="button">
+              <span aria-hidden="true">▶</span> Start monitoring
+            </button>
+            <button id="stop-button" class="button button-secondary" type="button" disabled>
+              <span aria-hidden="true">■</span> Stop
+            </button>
+            <label class="audio-toggle">
+              <input id="audio-toggle" type="checkbox">
+              <span class="toggle-track" aria-hidden="true"></span>
+              <span>Audio alerts</span>
+            </label>
+          </div>
+          <p id="error-message" class="error-message" role="alert" hidden></p>
+        </article>
+
+        <aside class="telemetry panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">LIVE TELEMETRY</p>
+              <h2>Driver signals</h2>
+            </div>
+            <span class="telemetry-live"><span class="live-dot"></span> LIVE</span>
+          </div>
+          <div class="metric-grid">
+            <div class="metric"><span>Eye aspect ratio</span><strong id="metric-ear">—</strong><small>EAR</small></div>
+            <div class="metric"><span>Mouth opening</span><strong id="metric-mar">—</strong><small>MAR</small></div>
+            <div class="metric"><span>Head yaw</span><strong id="metric-yaw">—</strong><small>DEGREES</small></div>
+            <div class="metric"><span>Head pitch</span><strong id="metric-pitch">—</strong><small>DEGREES</small></div>
+            <div class="metric metric-wide"><span>Processing rate</span><strong><span id="metric-fps">0.0</span> <small>FPS</small></strong></div>
+          </div>
+          <div class="warning-section">
+            <p class="eyebrow">ACTIVE CUE DURATION</p>
+            <div class="duration-row"><span><i class="cue-dot cue-drowsy"></i> Eye closure</span><strong id="duration-eyes">0.0 s</strong></div>
+            <div class="duration-row"><span><i class="cue-dot cue-yawn"></i> Mouth open</span><strong id="duration-yawn">0.0 s</strong></div>
+            <div class="duration-row"><span><i class="cue-dot cue-away"></i> Looking away</span><strong id="duration-away">0.0 s</strong></div>
+          </div>
+          <p class="disclaimer">Prototype indicators only. Not a substitute for safe driving or certified safety equipment.</p>
+        </aside>
+      </section>
+
+      <footer>
+        <span>SMART DRIVER SAFETY SYSTEM</span>
+        <span>Processing stays on this device</span>
+      </footer>
     </main>
   </body>
 </html>

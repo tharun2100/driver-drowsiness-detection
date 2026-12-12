@@ -48,12 +48,35 @@ Run the local logic and metric tests with:
 .\.venv\Scripts\python.exe -m unittest .\test_detector.py -v
 ```
 
-## Flask placeholder
+## Stage 3: local Flask dashboard
 
-`app.py` serves a basic placeholder page. Run it with:
+The Flask dashboard streams the detector's processed webcam frames over MJPEG
+and polls the shared monitor state for status, EAR, MAR, head yaw/pitch, FPS,
+and active cue durations. Start and stop controls own a single background
+monitor thread; the camera and MediaPipe task are created and released by that
+thread. Optional audio alerts can be toggled while monitoring is running.
+Video and face analysis are processed locally.
+
+Run the dashboard with:
 
 ```powershell
 .\.venv\Scripts\python.exe .\app.py
 ```
 
-The web interface is not yet connected to the webcam detector.
+Open the local address printed by Flask (normally `http://127.0.0.1:5000`).
+Use **Start monitoring** to open camera index `0`, and **Stop** to release it.
+Press `Ctrl+C` in the server terminal to stop the server; shutdown also asks
+the monitor thread to release its camera and audio resources.
+
+Run the detector logic and Flask route/lifecycle tests without a physical
+webcam:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest .\test_detector.py .\test_app.py -v
+```
+
+The standalone webcam preview remains available:
+
+```powershell
+.\.venv\Scripts\python.exe .\detector.py
+```

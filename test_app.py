@@ -1,0 +1,216 @@
+"""Flask routes and monitor lifecycle tests without a physical webcam."""
+
+from __future__ import annotations
+
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from app import MonitorService, create_app
+from detector import FaceMetrics, FrameOutput, MonitorResult
+
+
+class FakeLandmarker:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def __enter__(self) -> FakeLandmarker:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.closed = True
+
+
+class FakeCamera:
+    def __init__(self, _: int) -> None:
+        self.released = False
+        self.frame_read = threading.Event()
+
+    def isOpened(self) -> bool:
+        return True
+
+    def read(self) -> tuple[bool, np.ndarray]:
+        self.frame_read.set()
+        time.sleep(0.005)
+        return True, np.zeros((24, 32, 3), dtype=np.uint8)
+
+    def release(self) -> None:
+        self.released = True
+
+
+class FakeAudio:
+    def __init__(self) -> None:
+        self.closed = False
+        self.play_count = 0
+
+    def play(self) -> None:
+        self.play_count += 1
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class MonitorAppTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.camera: FakeCamera | None = None
+        self.landmarker: FakeLandmarker | None = None
+        self.audio: FakeAudio | None = None
+
+        def camera_factory(index: int) -> FakeCamera:
+            self.camera = FakeCamera(index)
+            return self.camera
+
+        def landmarker_factory(_config: object) -> FakeLandmarker:
+            self.landmarker = FakeLandmarker()
+            return self.landmarker
+
+        def audio_factory() -> FakeAudio:
+            self.audio = FakeAudio()
+            return self.audio
+
+        def frame_processor(
+            frame: np.ndarray,
+            _landmarker: FakeLandmarker,
+            _monitor: object,
+            _timestamp_ms: int,
+            _now: float,
+            _fps: float,
+            audio: FakeAudio | None,
+            _previous_status: str | None,
+        ) -> FrameOutput:
+            if audio is not None:
+                audio.play()
+            metrics = FaceMetrics(0.29, 0.18, 1.5, -2.0)
+            result = MonitorResult("Alert", 0.0, 0.0, 0.0)
+            return FrameOutput(frame, metrics, result)
+
+        self.service = MonitorService(
+            camera_factory=camera_factory,
+            landmarker_factory=landmarker_factory,
+            frame_processor=frame_processor,
+            audio_factory=audio_factory,
+        )
+        self.app = create_app(self.service)
+        self.app.config.update(TESTING=True)
+        self.client = self.app.test_client()
+        self.jpeg_patch = patch(
+            "app.cv2.imencode",
+            return_value=(True, np.array([0xFF, 0xD8, 0xFF], dtype=np.uint8)),
+        )
+        self.jpeg_patch.start()
+        self.addCleanup(self.jpeg_patch.stop)
+        self.addCleanup(self._stop_service)
+
+    def _stop_service(self) -> None:
+        self.service.stop()
+
+    def _wait_for_frame(self) -> None:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with self.service._condition:
+                if self.service._frame_sequence:
+                    return
+                if not self.service._running:
+                    break
+                self.service._condition.wait(timeout=0.02)
+        self.fail(f"Monitor did not publish a frame: {self.service.snapshot()}")
+
+    def test_dashboard_and_static_assets_are_served(self) -> None:
+        page = self.client.get("/")
+        stylesheet = self.client.get("/static/dashboard.css")
+        script = self.client.get("/static/dashboard.js")
+
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Live monitoring", page.data)
+        self.assertEqual(stylesheet.status_code, 200)
+        self.assertEqual(script.status_code, 200)
+        page.close()
+        stylesheet.close()
+        script.close()
+
+    def test_start_status_audio_stream_and_stop_lifecycle(self) -> None:
+        started = self.client.post("/api/start", json={"audio_enabled": True})
+        self.assertEqual(started.status_code, 202)
+        self._wait_for_frame()
+
+        status = self.client.get("/api/status").get_json()
+        self.assertTrue(status["running"])
+        self.assertEqual(status["status"], "Alert")
+        self.assertEqual(status["ear"], 0.29)
+        self.assertEqual(status["mar"], 0.18)
+        self.assertEqual(status["yaw"], 1.5)
+        self.assertEqual(status["pitch"], -2.0)
+        self.assertTrue(status["audio_enabled"])
+        self.assertIsNotNone(self.audio)
+        self.assertGreater(self.audio.play_count, 0)
+
+        stream = self.client.get("/video_feed", buffered=False)
+        self.assertIn("multipart/x-mixed-replace", stream.content_type)
+        first_frame = next(stream.response)
+        self.assertIn(b"Content-Type: image/jpeg", first_frame)
+        stream.close()
+
+        audio_off = self.client.post("/api/audio", json={"enabled": False})
+        self.assertEqual(audio_off.status_code, 200)
+        self.assertFalse(audio_off.get_json()["audio_enabled"])
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and self.audio is not None and not self.audio.closed:
+            time.sleep(0.01)
+        self.assertTrue(self.audio.closed)
+        stopped = self.client.post("/api/stop")
+        self.assertEqual(stopped.status_code, 200)
+        self.assertFalse(stopped.get_json()["running"])
+        self.assertEqual(stopped.get_json()["status"], "Stopped")
+        self.assertTrue(self.camera.released)
+        self.assertTrue(self.landmarker.closed)
+        self.assertTrue(self.audio.closed)
+
+    def test_invalid_audio_options_return_bad_request(self) -> None:
+        start = self.client.post("/api/start", json={"audio_enabled": "yes"})
+        toggle = self.client.post("/api/audio", json={"enabled": 1})
+        non_object = self.client.post("/api/start", json=[])
+
+        self.assertEqual(start.status_code, 400)
+        self.assertEqual(toggle.status_code, 400)
+        self.assertEqual(non_object.status_code, 400)
+        self.assertFalse(self.service.snapshot()["running"])
+
+    def test_audio_toggle_can_be_set_before_monitor_starts(self) -> None:
+        response = self.client.post("/api/audio", json={"enabled": True})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["audio_enabled"])
+
+    def test_camera_failure_is_reported_and_camera_is_released(self) -> None:
+        class ClosedCamera(FakeCamera):
+            def isOpened(self) -> bool:
+                return False
+
+        camera = ClosedCamera(0)
+        landmarker = FakeLandmarker()
+        service = MonitorService(
+            camera_factory=lambda _index: camera,
+            landmarker_factory=lambda _config: landmarker,
+            frame_processor=lambda *_args: self.fail("No frame should be processed."),
+        )
+        self.addCleanup(service.stop)
+        client = create_app(service).test_client()
+
+        client.post("/api/start", json={})
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and service.snapshot()["running"]:
+            time.sleep(0.01)
+
+        status = client.get("/api/status").get_json()
+        self.assertFalse(status["running"])
+        self.assertEqual(status["status"], "Error")
+        self.assertIn("Could not open webcam", status["error"])
+        self.assertTrue(camera.released)
+        self.assertTrue(landmarker.closed)
+
+
+if __name__ == "__main__":
+    unittest.main()

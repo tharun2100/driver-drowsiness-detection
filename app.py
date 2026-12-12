@@ -1,14 +1,353 @@
-"""Placeholder Flask entry point for future project integration."""
+"""Flask dashboard and thread-safe webcam monitor service."""
 
-from flask import Flask, render_template
+from __future__ import annotations
 
-app = Flask(__name__)
+import atexit
+import logging
+import threading
+import time
+from collections.abc import Iterator
+from typing import Any, Callable
+
+import cv2
+from flask import Flask, Response, jsonify, render_template, request
+
+from detector import (
+    DEFAULT_CONFIG,
+    AudioAlert,
+    DetectionConfig,
+    FaceMetrics,
+    MonitorResult,
+    SafetyMonitor,
+    create_landmarker,
+    process_frame,
+)
 
 
-@app.get("/")
-def home() -> str:
-    return render_template("index.html")
+LOGGER = logging.getLogger(__name__)
+BOUNDARY = b"frame"
+
+
+class MonitorService:
+    """Own the camera and detector on one worker thread; publish immutable snapshots."""
+
+    def __init__(
+        self,
+        config: DetectionConfig = DEFAULT_CONFIG,
+        camera_factory: Callable[[int], Any] | None = None,
+        landmarker_factory: Callable[..., Any] | None = None,
+        frame_processor: Callable[..., Any] | None = None,
+        audio_factory: Callable[[], AudioAlert] | None = None,
+    ) -> None:
+        self.config = config
+        self._camera_factory = camera_factory or cv2.VideoCapture
+        self._landmarker_factory = landmarker_factory or create_landmarker
+        self._frame_processor = frame_processor or process_frame
+        self._audio_factory = audio_factory or AudioAlert
+        self._condition = threading.Condition()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._running = False
+        self._status = "Stopped"
+        self._fps = 0.0
+        self._metrics: FaceMetrics | None = None
+        self._eye_closed_seconds = 0.0
+        self._yawn_seconds = 0.0
+        self._looking_away_seconds = 0.0
+        self._audio_enabled = False
+        self._audio_error: str | None = None
+        self._error: str | None = None
+        self._jpeg: bytes | None = None
+        self._frame_sequence = 0
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._condition:
+            metrics = self._metrics
+            return {
+                "running": self._running,
+                "status": self._status,
+                "fps": round(self._fps, 1),
+                "ear": round(metrics.ear, 3) if metrics else None,
+                "mar": round(metrics.mar, 3) if metrics else None,
+                "yaw": round(metrics.yaw_degrees, 1)
+                if metrics and metrics.yaw_degrees is not None
+                else None,
+                "pitch": round(metrics.pitch_degrees, 1)
+                if metrics and metrics.pitch_degrees is not None
+                else None,
+                "eye_closed_seconds": round(self._eye_closed_seconds, 2),
+                "yawn_seconds": round(self._yawn_seconds, 2),
+                "looking_away_seconds": round(self._looking_away_seconds, 2),
+                "audio_enabled": self._audio_enabled,
+                "audio_error": self._audio_error,
+                "error": self._error,
+            }
+
+    def start(self, audio_enabled: bool = False) -> dict[str, Any]:
+        with self._condition:
+            if self._thread is not None and self._thread.is_alive():
+                self._audio_enabled = audio_enabled
+                self._condition.notify_all()
+                return self.snapshot()
+
+            self._stop_event.clear()
+            self._running = True
+            self._status = "Starting"
+            self._fps = 0.0
+            self._metrics = None
+            self._eye_closed_seconds = 0.0
+            self._yawn_seconds = 0.0
+            self._looking_away_seconds = 0.0
+            self._audio_enabled = audio_enabled
+            self._audio_error = None
+            self._error = None
+            self._jpeg = None
+            self._frame_sequence = 0
+            self._thread = threading.Thread(
+                target=self._run,
+                name="driver-safety-monitor",
+                daemon=True,
+            )
+            self._thread.start()
+            self._condition.notify_all()
+            return self.snapshot()
+
+    def stop(self, timeout: float = 10.0) -> dict[str, Any]:
+        with self._condition:
+            thread = self._thread
+            if thread is None:
+                return self.snapshot()
+            self._stop_event.set()
+            self._condition.notify_all()
+
+        if thread is not threading.current_thread():
+            thread.join(timeout)
+            if thread.is_alive():
+                raise TimeoutError(
+                    "The monitor has not stopped yet; camera cleanup is still in progress."
+                )
+        with self._condition:
+            if self._thread is thread:
+                self._thread = None
+            return self.snapshot()
+
+    def set_audio_enabled(self, enabled: bool) -> dict[str, Any]:
+        with self._condition:
+            self._audio_enabled = enabled
+            self._audio_error = None
+            self._condition.notify_all()
+            return self.snapshot()
+
+    def stream(self) -> Iterator[bytes]:
+        sequence = -1
+        while True:
+            with self._condition:
+                self._condition.wait_for(
+                    lambda: self._frame_sequence != sequence or not self._running,
+                    timeout=1.0,
+                )
+                frame = self._jpeg
+                current_sequence = self._frame_sequence
+                running = self._running
+
+            if frame is not None and current_sequence != sequence:
+                sequence = current_sequence
+                yield (
+                    b"--"
+                    + BOUNDARY
+                    + b"\r\nContent-Type: image/jpeg\r\n\r\n"
+                    + frame
+                    + b"\r\n"
+                )
+            if not running:
+                return
+
+    def _audio_requested(self) -> bool:
+        with self._condition:
+            return self._audio_enabled
+
+    def _publish_frame(
+        self,
+        jpeg: bytes,
+        metrics: FaceMetrics | None,
+        monitor_result: MonitorResult,
+        fps: float,
+    ) -> None:
+        with self._condition:
+            self._jpeg = jpeg
+            self._frame_sequence += 1
+            self._metrics = metrics
+            self._status = monitor_result.status
+            self._eye_closed_seconds = monitor_result.eye_closed_seconds
+            self._yawn_seconds = monitor_result.yawn_seconds
+            self._looking_away_seconds = monitor_result.looking_away_seconds
+            self._fps = fps
+            self._condition.notify_all()
+
+    def _run(self) -> None:
+        camera: Any | None = None
+        audio: AudioAlert | None = None
+        audio_active = False
+        try:
+            with self._landmarker_factory(self.config) as landmarker:
+                camera = self._camera_factory(0)
+                if not camera.isOpened():
+                    raise RuntimeError("Could not open webcam at camera index 0.")
+
+                monitor = SafetyMonitor(self.config)
+                start_time = time.perf_counter()
+                frame_count = 0
+                last_timestamp_ms = -1
+                previous_status: str | None = None
+                while not self._stop_event.is_set():
+                    success, frame = camera.read()
+                    if not success:
+                        if self._stop_event.is_set():
+                            break
+                        raise RuntimeError("Could not read a frame from the webcam.")
+
+                    now = time.perf_counter()
+                    frame_count += 1
+                    timestamp_ms = max(
+                        int((now - start_time) * 1000), last_timestamp_ms + 1
+                    )
+                    last_timestamp_ms = timestamp_ms
+                    elapsed = now - start_time
+                    fps = frame_count / elapsed if elapsed > 0 else 0.0
+
+                    requested_audio = self._audio_requested()
+                    if requested_audio and not audio_active:
+                        try:
+                            audio = self._audio_factory()
+                            audio_active = True
+                        except RuntimeError as exc:
+                            with self._condition:
+                                self._audio_error = str(exc)
+                                self._audio_enabled = False
+                                self._condition.notify_all()
+                    elif not requested_audio and audio_active:
+                        if audio is not None:
+                            audio.close()
+                        audio = None
+                        audio_active = False
+
+                    output = self._frame_processor(
+                        frame,
+                        landmarker,
+                        monitor,
+                        timestamp_ms,
+                        now,
+                        fps,
+                        audio,
+                        previous_status,
+                    )
+                    previous_status = output.monitor.status
+                    encoded, jpeg = cv2.imencode(".jpg", output.frame)
+                    if not encoded:
+                        raise RuntimeError("Could not encode the webcam frame as JPEG.")
+                    self._publish_frame(
+                        jpeg.tobytes(), output.metrics, output.monitor, fps
+                    )
+        except Exception as exc:
+            LOGGER.exception("Webcam monitor stopped with an error")
+            with self._condition:
+                self._error = str(exc)
+                self._status = "Error"
+                self._condition.notify_all()
+        finally:
+            cleanup_errors: list[str] = []
+            if camera is not None:
+                try:
+                    camera.release()
+                except Exception as exc:
+                    LOGGER.exception("Could not release the webcam cleanly")
+                    cleanup_errors.append(f"Could not release webcam: {exc}")
+            if audio is not None:
+                try:
+                    audio.close()
+                except Exception as exc:
+                    LOGGER.exception("Could not close the audio alert cleanly")
+                    cleanup_errors.append(f"Could not close audio alerts: {exc}")
+            with self._condition:
+                if cleanup_errors:
+                    cleanup_message = "; ".join(cleanup_errors)
+                    self._error = (
+                        f"{self._error}; {cleanup_message}"
+                        if self._error
+                        else cleanup_message
+                    )
+                    self._status = "Error"
+                self._running = False
+                if self._status != "Error":
+                    self._status = "Stopped"
+                self._condition.notify_all()
+
+
+def create_app(monitor: MonitorService | None = None) -> Flask:
+    flask_app = Flask(__name__)
+    service = monitor or MonitorService()
+    flask_app.extensions["monitor_service"] = service
+
+    @flask_app.get("/")
+    def home() -> str:
+        return render_template("index.html")
+
+    @flask_app.get("/api/status")
+    def status() -> Response:
+        return jsonify(service.snapshot())
+
+    @flask_app.get("/video_feed")
+    def video_feed() -> Response:
+        return Response(
+            service.stream(),
+            mimetype="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @flask_app.post("/api/start")
+    def start_monitor() -> tuple[Response, int] | Response:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Request body must be a JSON object."}), 400
+        audio_enabled = payload.get("audio_enabled", False)
+        if not isinstance(audio_enabled, bool):
+            return jsonify({"error": "audio_enabled must be a boolean."}), 400
+        snapshot = service.start(audio_enabled=audio_enabled)
+        return jsonify(snapshot), 202
+
+    @flask_app.post("/api/stop")
+    def stop_monitor() -> tuple[Response, int] | Response:
+        try:
+            return jsonify(service.stop())
+        except TimeoutError as exc:
+            return jsonify({"error": str(exc), **service.snapshot()}), 503
+
+    @flask_app.post("/api/audio")
+    def set_audio() -> tuple[Response, int] | Response:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Request body must be a JSON object."}), 400
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            return jsonify({"error": "enabled must be a boolean."}), 400
+        return jsonify(service.set_audio_enabled(enabled))
+
+    return flask_app
+
+
+monitor_service = MonitorService()
+app = create_app(monitor_service)
+
+
+def _shutdown_monitor() -> None:
+    try:
+        monitor_service.stop()
+    except TimeoutError:
+        LOGGER.exception("Timed out while stopping the webcam monitor")
+
+
+atexit.register(_shutdown_monitor)
 
 
 if __name__ == "__main__":
-    app.run()
+    app.run(threaded=True, use_reloader=False)

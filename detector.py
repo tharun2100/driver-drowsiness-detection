@@ -87,6 +87,13 @@ class MonitorResult:
     looking_away_seconds: float
 
 
+@dataclass(frozen=True)
+class FrameOutput:
+    frame: np.ndarray
+    metrics: FaceMetrics | None
+    monitor: MonitorResult
+
+
 def ensure_model() -> Path:
     """Download the official FaceLandmarker model once, using an atomic replace."""
     if MODEL_PATH.is_file():
@@ -383,6 +390,15 @@ def _draw_status(
     result: MonitorResult,
 ) -> None:
     color = STATUS_COLORS[status]
+    height, width = frame.shape[:2]
+    right = min(width, 360)
+    bottom = min(height, 194 if metrics is not None else 82)
+    if right > 8 and bottom > 8:
+        panel = frame[8:bottom, 8:right]
+        shade = np.empty_like(panel)
+        shade[:] = (8, 15, 21)
+        cv2.addWeighted(shade, 0.72, panel, 0.28, 0, panel)
+
     cv2.putText(
         frame,
         f"Status: {status}",
@@ -429,11 +445,10 @@ def _draw_status(
         )
 
 
-def run_webcam(
-    max_frames: int | None = None,
+def create_landmarker(
     config: DetectionConfig = DEFAULT_CONFIG,
-    audio_alert: bool = False,
-) -> int:
+) -> vision.FaceLandmarker:
+    """Create the shared video-mode FaceLandmarker used by both entry points."""
     model_path = ensure_model()
     options = vision.FaceLandmarkerOptions(
         base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
@@ -443,11 +458,51 @@ def run_webcam(
         min_face_presence_confidence=config.min_face_presence_confidence,
         min_tracking_confidence=config.min_tracking_confidence,
     )
+    return vision.FaceLandmarker.create_from_options(options)
 
+
+def process_frame(
+    frame: np.ndarray,
+    landmarker: vision.FaceLandmarker,
+    monitor: SafetyMonitor,
+    timestamp_ms: int,
+    now: float,
+    fps: float,
+    audio_alert: AudioAlert | None = None,
+    previous_status: str | None = None,
+) -> FrameOutput:
+    """Run the shared detection, state update, optional alert, and overlay path."""
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+    detection = landmarker.detect_for_video(image, timestamp_ms)
+
+    metrics: FaceMetrics | None = None
+    if detection.face_landmarks:
+        face_landmarks = detection.face_landmarks[0]
+        draw_eye_and_mouth_landmarks(frame, face_landmarks)
+        metrics = analyze_face(face_landmarks, frame.shape)
+
+    result = monitor.update(metrics, now)
+    if (
+        audio_alert is not None
+        and result.status in WARNING_STATUSES
+        and result.status != previous_status
+    ):
+        audio_alert.play()
+
+    _draw_status(frame, result.status, fps, metrics, result)
+    return FrameOutput(frame, metrics, result)
+
+
+def run_webcam(
+    max_frames: int | None = None,
+    config: DetectionConfig = DEFAULT_CONFIG,
+    audio_alert: bool = False,
+) -> int:
     alert = AudioAlert() if audio_alert else None
     monitor = SafetyMonitor(config)
     try:
-        with vision.FaceLandmarker.create_from_options(options) as landmarker:
+        with create_landmarker(config) as landmarker:
             camera = cv2.VideoCapture(0)
             if not camera.isOpened():
                 camera.release()
@@ -473,31 +528,20 @@ def run_webcam(
                     timestamp_ms = max(int((now - start_time) * 1000), last_timestamp_ms + 1)
                     last_timestamp_ms = timestamp_ms
 
-                    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    image = mp.Image(
-                        image_format=mp.ImageFormat.SRGB, data=rgb_frame
-                    )
-                    detection = landmarker.detect_for_video(image, timestamp_ms)
-
-                    metrics: FaceMetrics | None = None
-                    if detection.face_landmarks:
-                        face_landmarks = detection.face_landmarks[0]
-                        draw_eye_and_mouth_landmarks(frame, face_landmarks)
-                        metrics = analyze_face(face_landmarks, frame.shape)
-
-                    result = monitor.update(metrics, now)
-                    if (
-                        alert is not None
-                        and result.status in WARNING_STATUSES
-                        and result.status != previous_status
-                    ):
-                        alert.play()
-                    previous_status = result.status
-
                     elapsed = now - start_time
                     fps = frame_count / elapsed if elapsed > 0 else 0.0
-                    _draw_status(frame, result.status, fps, metrics, result)
-                    cv2.imshow("Smart Driver Safety System - Stage 2", frame)
+                    output = process_frame(
+                        frame,
+                        landmarker,
+                        monitor,
+                        timestamp_ms,
+                        now,
+                        fps,
+                        audio_alert,
+                        previous_status,
+                    )
+                    previous_status = output.monitor.status
+                    cv2.imshow("Smart Driver Safety System - Stage 2", output.frame)
 
                     if cv2.waitKey(1) & 0xFF == ord("q"):
                         break
