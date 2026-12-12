@@ -1,0 +1,104 @@
+"""Local unit tests for Stage 2 drowsiness and distraction logic."""
+
+import unittest
+
+from mediapipe.tasks.python.components.containers import NormalizedLandmark
+
+from detector import (
+    DEFAULT_CONFIG,
+    LEFT_EYE_EAR_POINTS,
+    DetectionConfig,
+    FaceMetrics,
+    SafetyMonitor,
+    eye_aspect_ratio,
+    mouth_aspect_ratio,
+)
+
+
+def make_landmarks(count: int = 478) -> list[NormalizedLandmark]:
+    return [NormalizedLandmark(x=0.5, y=0.5, z=0.0) for _ in range(count)]
+
+
+class LandmarkMetricTests(unittest.TestCase):
+    def test_eye_aspect_ratio_uses_eye_height_and_width(self) -> None:
+        landmarks = make_landmarks()
+        points = {
+            33: (0.2, 0.5),
+            160: (0.3, 0.4),
+            158: (0.4, 0.4),
+            133: (0.4, 0.5),
+            153: (0.4, 0.6),
+            144: (0.3, 0.6),
+        }
+        for index, (x, y) in points.items():
+            landmarks[index] = NormalizedLandmark(x=x, y=y, z=0.0)
+
+        ear = eye_aspect_ratio(landmarks, LEFT_EYE_EAR_POINTS, 100, 100)
+
+        self.assertAlmostEqual(ear, 1.0)
+
+    def test_mouth_aspect_ratio_is_zero_when_lips_meet(self) -> None:
+        landmarks = make_landmarks()
+        landmarks[78] = NormalizedLandmark(x=0.3, y=0.5, z=0.0)
+        landmarks[308] = NormalizedLandmark(x=0.7, y=0.5, z=0.0)
+        landmarks[13] = NormalizedLandmark(x=0.5, y=0.5, z=0.0)
+        landmarks[14] = NormalizedLandmark(x=0.5, y=0.5, z=0.0)
+
+        self.assertEqual(mouth_aspect_ratio(landmarks, 100, 100), 0.0)
+
+
+class SafetyMonitorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.monitor = SafetyMonitor(DEFAULT_CONFIG)
+
+    @staticmethod
+    def metrics(ear: float = 0.3, mar: float = 0.2) -> FaceMetrics:
+        return FaceMetrics(ear, mar, 0.0, 0.0)
+
+    def test_brief_blink_returns_to_alert(self) -> None:
+        self.assertEqual(self.monitor.update(self.metrics(ear=0.1), 0.0).status, "Alert")
+        self.assertEqual(self.monitor.update(self.metrics(ear=0.1), 0.25).status, "Alert")
+        self.assertEqual(self.monitor.update(self.metrics(), 0.3).status, "Alert")
+        self.assertEqual(self.monitor.update(self.metrics(), 2.0).status, "Alert")
+
+    def test_sustained_eye_closure_is_drowsy(self) -> None:
+        self.monitor.update(self.metrics(ear=0.1), 0.0)
+        self.assertEqual(
+            self.monitor.update(self.metrics(ear=0.1), 0.99).status, "Alert"
+        )
+        self.assertEqual(
+            self.monitor.update(self.metrics(ear=0.1), 1.0).status, "Drowsy"
+        )
+
+    def test_yawn_requires_persistence(self) -> None:
+        self.monitor.update(self.metrics(mar=0.8), 0.0)
+        self.assertEqual(
+            self.monitor.update(self.metrics(mar=0.8), 0.99).status, "Alert"
+        )
+        self.assertEqual(
+            self.monitor.update(self.metrics(mar=0.8), 1.0).status, "Yawning"
+        )
+
+    def test_head_turn_requires_persistence(self) -> None:
+        turned = FaceMetrics(0.3, 0.2, 30.0, 0.0)
+        self.monitor.update(turned, 0.0)
+        self.assertEqual(self.monitor.update(turned, 1.19).status, "Alert")
+        self.assertEqual(self.monitor.update(turned, 1.2).status, "Distracted")
+
+    def test_no_face_clears_pending_timers(self) -> None:
+        self.monitor.update(self.metrics(ear=0.1), 0.0)
+        missing = self.monitor.update(None, 0.8)
+        self.assertEqual(missing.status, "No Face Detected")
+        self.assertEqual(missing.eye_closed_seconds, 0.0)
+        self.assertEqual(self.monitor.update(self.metrics(ear=0.1), 1.3).status, "Alert")
+
+    def test_closed_eyes_take_priority_over_other_warnings(self) -> None:
+        config = DetectionConfig()
+        monitor = SafetyMonitor(config)
+        combined = FaceMetrics(0.1, 0.8, 30.0, 0.0)
+        monitor.update(combined, 0.0)
+        self.assertEqual(monitor.update(combined, 1.3).status, "Drowsy")
+
+
+if __name__ == "__main__":
+    unittest.main()
