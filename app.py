@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import atexit
+import csv
+import io
 import logging
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Callable
 
 import cv2
@@ -22,6 +25,7 @@ from detector import (
     create_landmarker,
     process_frame,
 )
+from event_store import EventStore
 
 
 LOGGER = logging.getLogger(__name__)
@@ -38,12 +42,16 @@ class MonitorService:
         landmarker_factory: Callable[..., Any] | None = None,
         frame_processor: Callable[..., Any] | None = None,
         audio_factory: Callable[[], AudioAlert] | None = None,
+        event_store: EventStore | None = None,
     ) -> None:
         self.config = config
         self._camera_factory = camera_factory or cv2.VideoCapture
         self._landmarker_factory = landmarker_factory or create_landmarker
         self._frame_processor = frame_processor or process_frame
         self._audio_factory = audio_factory or AudioAlert
+        self.event_store = event_store or EventStore(
+            Path(__file__).resolve().parent / "logs" / "driver_events.sqlite3"
+        )
         self._condition = threading.Condition()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -59,6 +67,8 @@ class MonitorService:
         self._error: str | None = None
         self._jpeg: bytes | None = None
         self._frame_sequence = 0
+        self._session_id: str | None = None
+        self._event_log_error: str | None = None
 
     def snapshot(self) -> dict[str, Any]:
         with self._condition:
@@ -81,6 +91,8 @@ class MonitorService:
                 "audio_enabled": self._audio_enabled,
                 "audio_error": self._audio_error,
                 "error": self._error,
+                "event_log_error": self._event_log_error,
+                "session_id": self._session_id,
             }
 
     def start(self, audio_enabled: bool = False) -> dict[str, Any]:
@@ -101,8 +113,10 @@ class MonitorService:
             self._audio_enabled = audio_enabled
             self._audio_error = None
             self._error = None
+            self._event_log_error = None
             self._jpeg = None
             self._frame_sequence = 0
+            self._session_id = self.event_store.start_session()
             self._thread = threading.Thread(
                 target=self._run,
                 name="driver-safety-monitor",
@@ -138,8 +152,28 @@ class MonitorService:
             self._condition.notify_all()
             return self.snapshot()
 
+    def session_summary(self) -> dict[str, Any]:
+        with self._condition:
+            session_id = self._session_id
+        return self.event_store.summary(session_id)
+
+    def recent_events(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._condition:
+            session_id = self._session_id
+        return self.event_store.recent_events(session_id, limit)
+
+    def export_rows(self) -> list[dict[str, Any]]:
+        with self._condition:
+            session_id = self._session_id
+        return self.event_store.export_rows(session_id)
+
     def stream(self) -> Iterator[bytes]:
-        sequence = -1
+        with self._condition:
+            sequence = (
+                self._frame_sequence - 1
+                if self._jpeg is not None
+                else self._frame_sequence
+            )
         while True:
             with self._condition:
                 self._condition.wait_for(
@@ -199,6 +233,32 @@ class MonitorService:
                 frame_count = 0
                 last_timestamp_ms = -1
                 previous_status: str | None = None
+                with self._condition:
+                    session_id = self._session_id
+                if session_id is None:
+                    raise RuntimeError("Monitor session was not initialized.")
+
+                def log_warning(
+                    event_type: str,
+                    duration_seconds: float,
+                    metrics: FaceMetrics | None,
+                ) -> None:
+                    try:
+                        self.event_store.record_warning(
+                            session_id,
+                            event_type,
+                            duration_seconds,
+                            metrics.ear if metrics else None,
+                            metrics.mar if metrics else None,
+                            metrics.yaw_degrees if metrics else None,
+                            metrics.pitch_degrees if metrics else None,
+                        )
+                    except RuntimeError as exc:
+                        LOGGER.exception("Could not enqueue warning event")
+                        with self._condition:
+                            self._event_log_error = str(exc)
+                            self._condition.notify_all()
+
                 while not self._stop_event.is_set():
                     success, frame = camera.read()
                     if not success:
@@ -240,6 +300,7 @@ class MonitorService:
                         fps,
                         audio,
                         previous_status,
+                        log_warning,
                     )
                     previous_status = output.monitor.status
                     encoded, jpeg = cv2.imencode(".jpg", output.frame)
@@ -256,6 +317,16 @@ class MonitorService:
                 self._condition.notify_all()
         finally:
             cleanup_errors: list[str] = []
+            with self._condition:
+                session_id = self._session_id
+            if session_id is not None:
+                try:
+                    self.event_store.stop_session(session_id)
+                except RuntimeError as exc:
+                    LOGGER.exception("Could not enqueue session-stop event")
+                    with self._condition:
+                        self._event_log_error = str(exc)
+                    cleanup_errors.append(f"Could not log session stop: {exc}")
             if camera is not None:
                 try:
                     camera.release()
@@ -295,6 +366,49 @@ def create_app(monitor: MonitorService | None = None) -> Flask:
     @flask_app.get("/api/status")
     def status() -> Response:
         return jsonify(service.snapshot())
+
+    @flask_app.get("/api/summary")
+    def summary() -> Response:
+        try:
+            return jsonify(service.session_summary())
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 503
+
+    @flask_app.get("/api/events")
+    def events() -> Response:
+        try:
+            limit = request.args.get("limit", default=20, type=int)
+            return jsonify({"events": service.recent_events(limit)})
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 503
+
+    @flask_app.get("/api/export.csv")
+    def export_csv() -> Response:
+        try:
+            rows = service.export_rows()
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 503
+        output = io.StringIO(newline="")
+        columns = (
+            "session_id",
+            "timestamp",
+            "event_type",
+            "duration_seconds",
+            "ear",
+            "mar",
+            "yaw",
+            "pitch",
+        )
+        writer = csv.DictWriter(output, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+        return Response(
+            output.getvalue(),
+            mimetype="text/csv",
+            headers={
+                "Content-Disposition": 'attachment; filename="driver-safety-events.csv"'
+            },
+        )
 
     @flask_app.get("/video_feed")
     def video_feed() -> Response:
@@ -344,6 +458,10 @@ def _shutdown_monitor() -> None:
         monitor_service.stop()
     except TimeoutError:
         LOGGER.exception("Timed out while stopping the webcam monitor")
+    try:
+        monitor_service.event_store.close()
+    except (TimeoutError, RuntimeError):
+        LOGGER.exception("Could not close the local event log cleanly")
 
 
 atexit.register(_shutdown_monitor)

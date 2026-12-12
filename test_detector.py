@@ -1,6 +1,10 @@
 """Local unit tests for Stage 2 drowsiness and distraction logic."""
 
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+
+import numpy as np
 
 from mediapipe.tasks.python.components.containers import NormalizedLandmark
 
@@ -10,8 +14,10 @@ from detector import (
     DetectionConfig,
     FaceMetrics,
     SafetyMonitor,
+    create_landmarker,
     eye_aspect_ratio,
     mouth_aspect_ratio,
+    process_frame,
 )
 
 
@@ -98,6 +104,47 @@ class SafetyMonitorTests(unittest.TestCase):
         combined = FaceMetrics(0.1, 0.8, 30.0, 0.0)
         monitor.update(combined, 0.0)
         self.assertEqual(monitor.update(combined, 1.3).status, "Drowsy")
+
+
+class LandmarkerConfigTests(unittest.TestCase):
+    def test_face_presence_and_tracking_confidence_are_strict(self) -> None:
+        self.assertEqual(DEFAULT_CONFIG.min_face_presence_confidence, 0.75)
+        self.assertEqual(DEFAULT_CONFIG.min_tracking_confidence, 0.75)
+
+    def test_stricter_confidence_is_passed_to_mediapipe(self) -> None:
+        with (
+            patch("detector.ensure_model"),
+            patch(
+                "detector.vision.FaceLandmarker.create_from_options"
+            ) as create_from_options,
+        ):
+            create_landmarker()
+
+        options = create_from_options.call_args.args[0]
+        self.assertEqual(options.min_face_presence_confidence, 0.75)
+        self.assertEqual(options.min_tracking_confidence, 0.75)
+
+    def test_missing_face_result_does_not_calculate_metrics(self) -> None:
+        landmarker = SimpleNamespace(
+            detect_for_video=lambda _image, _timestamp: SimpleNamespace(
+                face_landmarks=[]
+            )
+        )
+        monitor = SafetyMonitor(DEFAULT_CONFIG)
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        with patch("detector.analyze_face") as analyze_face:
+            output = process_frame(
+                frame,
+                landmarker,
+                monitor,
+                timestamp_ms=0,
+                now=1.0,
+                fps=30.0,
+            )
+
+        analyze_face.assert_not_called()
+        self.assertIsNone(output.metrics)
+        self.assertEqual(output.monitor.status, "No Face Detected")
 
 
 if __name__ == "__main__":

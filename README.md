@@ -13,7 +13,10 @@ overlap, the displayed priority is Drowsy, Yawning, then Distracted.
 Thresholds and persistence durations are centralized in
 `DetectionConfig` in `detector.py`. Defaults are EAR `< 0.21` for `1.0 s`,
 MAR `>= 0.62` for `1.0 s`, or absolute yaw `>= 25°` / pitch `>= 20°` for
-`1.2 s`. These are initial tuning values, not medical or safety-certified
+`1.2 s`. Face-presence and tracking confidence default to `0.75`, helping
+discard uncertain tracked faces (for example, when the face is obscured).
+When MediaPipe returns no face landmarks, facial metrics are not calculated
+and pending cue timers are cleared. These are initial tuning values, not medical or safety-certified
 measurements. Head pose is an approximate estimate and depends on camera
 placement, driver position, and lighting.
 
@@ -67,6 +70,27 @@ Open the local address printed by Flask (normally `http://127.0.0.1:5000`).
 Use **Start monitoring** to open camera index `0`, and **Stop** to release it.
 Press `Ctrl+C` in the server terminal to stop the server; shutdown also asks
 the monitor thread to release its camera and audio resources.
+
+## Stage 4: local event log and session report
+
+Each dashboard monitoring session is recorded in
+`logs/driver_events.sqlite3` (created on first run and ignored by Git). Session
+start/stop and transitions into **Drowsy**, **Yawning**, or **Distracted** are
+queued to a dedicated SQLite writer thread, so video inference does not wait
+for event-log disk writes. Warning rows include an ISO-8601 UTC timestamp,
+event type, cue duration at the warning transition, and available EAR, MAR,
+yaw, and pitch values.
+
+The dashboard shows warning counts and recent warning events for the current
+or most recently completed session. The report endpoints are:
+
+- `GET /api/summary` — session times, warning counts, and accumulated
+  transition durations
+- `GET /api/events?limit=20` — recent session events (limit is capped at 200)
+- `GET /api/export.csv` — download the current session's CSV report
+
+The CSV includes session start/stop rows as well as warning events. Logs stay
+on the local machine and are not committed.
 
 Run the detector logic and Flask route/lifecycle tests without a physical
 webcam:

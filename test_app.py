@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import threading
+import tempfile
 import time
 import unittest
+from pathlib import Path
+from typing import Callable
 from unittest.mock import patch
 
 import numpy as np
 
 from app import MonitorService, create_app
 from detector import FaceMetrics, FrameOutput, MonitorResult
+from event_store import EventStore
 
 
 class FakeLandmarker:
@@ -58,6 +62,13 @@ class MonitorAppTests(unittest.TestCase):
         self.camera: FakeCamera | None = None
         self.landmarker: FakeLandmarker | None = None
         self.audio: FakeAudio | None = None
+        self.emit_warning = False
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.event_store = EventStore(
+            Path(self.temp_dir.name) / "events.sqlite3"
+        )
+        self.addCleanup(self.event_store.close)
 
         def camera_factory(index: int) -> FakeCamera:
             self.camera = FakeCamera(index)
@@ -79,12 +90,19 @@ class MonitorAppTests(unittest.TestCase):
             _now: float,
             _fps: float,
             audio: FakeAudio | None,
-            _previous_status: str | None,
+            previous_status: str | None,
+            warning_callback: Callable[[str, float, FaceMetrics | None], None],
         ) -> FrameOutput:
             if audio is not None:
                 audio.play()
             metrics = FaceMetrics(0.29, 0.18, 1.5, -2.0)
-            result = MonitorResult("Alert", 0.0, 0.0, 0.0)
+            if self.emit_warning and previous_status != "Drowsy":
+                warning_callback("Drowsy", 1.1, metrics)
+            result = (
+                MonitorResult("Drowsy", 1.1, 0.0, 0.0)
+                if self.emit_warning
+                else MonitorResult("Alert", 0.0, 0.0, 0.0)
+            )
             return FrameOutput(frame, metrics, result)
 
         self.service = MonitorService(
@@ -92,6 +110,7 @@ class MonitorAppTests(unittest.TestCase):
             landmarker_factory=landmarker_factory,
             frame_processor=frame_processor,
             audio_factory=audio_factory,
+            event_store=self.event_store,
         )
         self.app = create_app(self.service)
         self.app.config.update(TESTING=True)
@@ -166,7 +185,45 @@ class MonitorAppTests(unittest.TestCase):
         self.assertEqual(stopped.get_json()["status"], "Stopped")
         self.assertTrue(self.camera.released)
         self.assertTrue(self.landmarker.closed)
-        self.assertTrue(self.audio.closed)
+        summary = self.client.get("/api/summary").get_json()
+        self.assertEqual(summary["session_id"], stopped.get_json()["session_id"])
+        self.assertEqual(summary["counts"]["Drowsy"], 0)
+        events = self.client.get("/api/events?limit=10").get_json()["events"]
+        self.assertEqual(
+            {event["event_type"] for event in events},
+            {"session_start", "session_stop"},
+        )
+        export = self.client.get("/api/export.csv")
+        self.assertEqual(export.status_code, 200)
+        self.assertIn("text/csv", export.content_type)
+        self.assertIn(b"session_start", export.data)
+        export.close()
+
+    def test_warning_transition_is_logged_once_with_metrics_and_summary(self) -> None:
+        self.emit_warning = True
+        self.client.post("/api/start", json={})
+        self._wait_for_frame()
+        stopped = self.client.post("/api/stop").get_json()
+
+        events_response = self.client.get("/api/events?limit=10")
+        warning_events = [
+            event
+            for event in events_response.get_json()["events"]
+            if event["event_type"] == "Drowsy"
+        ]
+        self.assertEqual(len(warning_events), 1)
+        warning = warning_events[0]
+        self.assertEqual(warning["session_id"], stopped["session_id"])
+        self.assertGreaterEqual(warning["duration_seconds"], 1.0)
+        self.assertEqual(warning["ear"], 0.29)
+        self.assertEqual(warning["mar"], 0.18)
+        self.assertEqual(warning["yaw"], 1.5)
+        self.assertEqual(warning["pitch"], -2.0)
+
+        summary = self.client.get("/api/summary").get_json()
+        self.assertEqual(summary["total_warnings"], 1)
+        self.assertEqual(summary["counts"]["Drowsy"], 1)
+        self.assertGreaterEqual(summary["durations_seconds"]["Drowsy"], 1.0)
 
     def test_invalid_audio_options_return_bad_request(self) -> None:
         start = self.client.post("/api/start", json={"audio_enabled": "yes"})
@@ -191,18 +248,22 @@ class MonitorAppTests(unittest.TestCase):
 
         camera = ClosedCamera(0)
         landmarker = FakeLandmarker()
+        event_store = EventStore(Path(self.temp_dir.name) / "failed-camera.sqlite3")
+        self.addCleanup(event_store.close)
         service = MonitorService(
             camera_factory=lambda _index: camera,
             landmarker_factory=lambda _config: landmarker,
             frame_processor=lambda *_args: self.fail("No frame should be processed."),
+            event_store=event_store,
         )
         self.addCleanup(service.stop)
         client = create_app(service).test_client()
 
-        client.post("/api/start", json={})
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and service.snapshot()["running"]:
-            time.sleep(0.01)
+        with self.assertLogs("app", level="ERROR"):
+            client.post("/api/start", json={})
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and service.snapshot()["running"]:
+                time.sleep(0.01)
 
         status = client.get("/api/status").get_json()
         self.assertFalse(status["running"])

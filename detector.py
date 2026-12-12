@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 import cv2
 import mediapipe as mp
@@ -64,8 +64,8 @@ class DetectionConfig:
     looking_away_pitch_degrees: float = 20.0
     looking_away_seconds: float = 1.2
     min_face_detection_confidence: float = 0.5
-    min_face_presence_confidence: float = 0.5
-    min_tracking_confidence: float = 0.5
+    min_face_presence_confidence: float = 0.75
+    min_tracking_confidence: float = 0.75
 
 
 DEFAULT_CONFIG = DetectionConfig()
@@ -470,6 +470,9 @@ def process_frame(
     fps: float,
     audio_alert: AudioAlert | None = None,
     previous_status: str | None = None,
+    warning_callback: Callable[
+        [str, float, FaceMetrics | None], None
+    ] | None = None,
 ) -> FrameOutput:
     """Run the shared detection, state update, optional alert, and overlay path."""
     rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -489,6 +492,17 @@ def process_frame(
         and result.status != previous_status
     ):
         audio_alert.play()
+    if (
+        warning_callback is not None
+        and result.status in WARNING_STATUSES
+        and result.status != previous_status
+    ):
+        durations = {
+            "Drowsy": result.eye_closed_seconds,
+            "Yawning": result.yawn_seconds,
+            "Distracted": result.looking_away_seconds,
+        }
+        warning_callback(result.status, durations[result.status], metrics)
 
     _draw_status(frame, result.status, fps, metrics, result)
     return FrameOutput(frame, metrics, result)

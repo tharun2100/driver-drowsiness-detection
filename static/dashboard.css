@@ -95,10 +95,26 @@ h2 { margin: 0; font: 600 17px "Space Grotesk", sans-serif; }
 .cue-dot { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; }
 .cue-drowsy { background: var(--red); }.cue-yawn { background: var(--amber); }.cue-away { background: #e6d26a; }
 .disclaimer { margin: 15px 0 0; color: #778793; font-size: 10px; line-height: 1.5; }
+.session-report { margin-top: 18px; padding: 21px; }
+.export-button { min-height: 34px; color: var(--text); text-decoration: none; }
+.report-summary { display: grid; grid-template-columns: minmax(190px, 1.6fr) repeat(3, 1fr); gap: 9px; margin: 18px 0; }
+.summary-total, .summary-count { display: flex; min-height: 65px; align-items: center; gap: 10px; padding: 11px 13px; border: 1px solid #293945; border-radius: 8px; background: #192630; }
+.summary-total strong { color: var(--mint); font: 600 26px "Space Grotesk", sans-serif; }
+.summary-total span, .summary-count span { color: var(--muted); font-size: 10px; }
+.summary-count strong { margin-left: auto; font: 600 17px "Space Grotesk", sans-serif; }
+.events-heading, .event-row { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; align-items: center; gap: 12px; }
+.events-heading { padding: 8px 11px; color: #778793; font: 9px "DM Mono", monospace; letter-spacing: .08em; }
+.recent-events { margin: 0; padding: 0; list-style: none; }
+.event-row, .empty-events { min-height: 42px; padding: 8px 11px; border-top: 1px solid #263541; color: #c3ced5; font-size: 11px; }
+.event-row time, .event-row > span { color: var(--muted); font: 10px "DM Mono", monospace; }
+.event-type { font-size: 11px; }
+.event-drowsy { color: var(--red); }.event-yawning { color: var(--amber); }.event-distracted { color: #e6d26a; }
+.empty-events { color: var(--muted); text-align: center; }
 footer { display: flex; justify-content: space-between; gap: 12px; padding: 22px 2px 30px; color: #71818c; font-size: 9px; }
 
 @media (max-width: 800px) {
   .dashboard { grid-template-columns: 1fr; }
+  .report-summary { grid-template-columns: 1fr 1fr; }
   .intro { padding-top: 35px; }
   .video-frame { min-height: 230px; }
 }
@@ -113,5 +129,10 @@ footer { display: flex; justify-content: space-between; gap: 12px; padding: 22px
   .video-frame { min-height: 190px; }
   .controls { flex-wrap: wrap; }
   .audio-toggle { margin-left: 0; }
+  .session-report { padding: 15px; }
+  .report-summary { grid-template-columns: 1fr 1fr; }
+  .events-heading, .event-row { grid-template-columns: .9fr 1fr .8fr 1fr; gap: 6px; }
+  .events-heading { font-size: 8px; }
+  .event-row { padding-right: 5px; padding-left: 5px; font-size: 10px; }
   footer { flex-direction: column; }
 }

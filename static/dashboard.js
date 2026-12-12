@@ -7,6 +7,13 @@ const errorMessage = document.querySelector("#error-message");
 const startButton = document.querySelector("#start-button");
 const stopButton = document.querySelector("#stop-button");
 const audioToggle = document.querySelector("#audio-toggle");
+const summaryTotal = document.querySelector("#summary-total");
+const recentEvents = document.querySelector("#recent-events");
+const countFields = {
+  Drowsy: document.querySelector("#count-drowsy"),
+  Yawning: document.querySelector("#count-yawning"),
+  Distracted: document.querySelector("#count-distracted"),
+};
 
 const fields = {
   ear: document.querySelector("#metric-ear"),
@@ -47,7 +54,7 @@ function updateDashboard(state) {
   fields.away.textContent = `${formatNumber(state.looking_away_seconds, 1)} s`;
   audioToggle.checked = Boolean(state.audio_enabled);
 
-  const error = state.error || state.audio_error;
+  const error = state.error || state.audio_error || state.event_log_error;
   errorMessage.textContent = error || "";
   errorMessage.hidden = !error;
 
@@ -120,5 +127,55 @@ async function refreshStatus() {
   }
 }
 
+function renderEvents(events) {
+  const warnings = events.filter((event) => ["Drowsy", "Yawning", "Distracted"].includes(event.event_type));
+  recentEvents.replaceChildren();
+  if (warnings.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "empty-events";
+    empty.textContent = "No warning events recorded for this session yet.";
+    recentEvents.append(empty);
+    return;
+  }
+
+  for (const event of warnings) {
+    const row = document.createElement("li");
+    row.className = "event-row";
+    const date = new Date(event.timestamp);
+    const timeLabel = Number.isNaN(date.getTime()) ? event.timestamp : date.toLocaleTimeString();
+    const time = document.createElement("time");
+    time.dateTime = event.timestamp;
+    time.textContent = timeLabel;
+    const type = document.createElement("strong");
+    type.className = `event-type event-${event.event_type.toLowerCase()}`;
+    type.textContent = event.event_type;
+    const duration = document.createElement("span");
+    duration.textContent = `${formatNumber(event.duration_seconds, 1)} s`;
+    const ratios = document.createElement("span");
+    ratios.textContent = `${formatNumber(event.ear)} / ${formatNumber(event.mar)}`;
+    row.append(time, type, duration, ratios);
+    recentEvents.append(row);
+  }
+}
+
+async function refreshReport() {
+  try {
+    const [summaryResponse, eventsResponse] = await Promise.all([
+      requestJson("/api/summary"),
+      requestJson("/api/events?limit=30"),
+    ]);
+    summaryTotal.textContent = summaryResponse.total_warnings;
+    for (const [status, element] of Object.entries(countFields)) {
+      element.textContent = summaryResponse.counts[status] || 0;
+    }
+    renderEvents(eventsResponse.events);
+  } catch (error) {
+    errorMessage.textContent = error.message || String(error);
+    errorMessage.hidden = false;
+  }
+}
+
 refreshStatus();
+refreshReport();
 window.setInterval(refreshStatus, 700);
+window.setInterval(refreshReport, 3000);

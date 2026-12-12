@@ -20,7 +20,7 @@
 
       <section class="intro">
         <div>
-          <p class="eyebrow">SMART DRIVER SAFETY SYSTEM / STAGE 3</p>
+          <p class="eyebrow">SMART DRIVER SAFETY SYSTEM / STAGE 4</p>
           <h1>Stay focused.<br><span>Stay safe.</span></h1>
           <p class="intro-copy">A local, real-time view of attention and drowsiness cues.</p>
         </div>
@@ -88,6 +88,26 @@
           </div>
           <p class="disclaimer">Prototype indicators only. Not a substitute for safe driving or certified safety equipment.</p>
         </aside>
+      </section>
+
+      <section class="session-report panel" aria-label="Session report">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">SESSION REPORT</p>
+            <h2>Recent safety events</h2>
+          </div>
+          <a class="button button-secondary export-button" href="/api/export.csv">Export CSV</a>
+        </div>
+        <div class="report-summary">
+          <div class="summary-total"><strong id="summary-total">0</strong><span>warning events this session</span></div>
+          <div class="summary-count"><i class="cue-dot cue-drowsy"></i><span>Drowsy</span><strong id="count-drowsy">0</strong></div>
+          <div class="summary-count"><i class="cue-dot cue-yawn"></i><span>Yawning</span><strong id="count-yawning">0</strong></div>
+          <div class="summary-count"><i class="cue-dot cue-away"></i><span>Distracted</span><strong id="count-distracted">0</strong></div>
+        </div>
+        <div class="events-heading"><span>TIME</span><span>EVENT</span><span>DURATION</span><span>EAR / MAR</span></div>
+        <ol id="recent-events" class="recent-events">
+          <li class="empty-events">No warning events recorded for this session yet.</li>
+        </ol>
       </section>
 
       <footer>
