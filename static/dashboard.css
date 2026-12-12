@@ -78,6 +78,9 @@ h2 { margin: 0; font: 600 17px "Space Grotesk", sans-serif; }
 .audio-toggle input:checked + .toggle-track { background: #328d70; }
 .audio-toggle input:checked + .toggle-track::after { transform: translateX(12px); background: white; }
 .audio-toggle input:focus-visible + .toggle-track { outline: 2px solid white; outline-offset: 3px; }
+.enhancement-toggle { margin-left: 0; }
+.audio-toggle input:disabled + .toggle-track { opacity: .55; }
+.lighting-metric > strong { color: var(--mint); font-size: 15px; letter-spacing: 0; }
 .error-message { margin: 12px 0 0; padding: 10px 12px; border: 1px solid rgb(255 110 117 / 30%); border-radius: 7px; background: rgb(255 110 117 / 8%); color: #ff9a9f; font-size: 12px; }
 
 .metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }

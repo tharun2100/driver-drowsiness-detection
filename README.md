@@ -1,5 +1,32 @@
 # Smart Driver Safety System
 
+Local webcam prototype for drowsiness and distraction cues using MediaPipe
+FaceLandmarker, with a Flask dashboard, optional low-light preprocessing,
+session event logging, and CSV export. Detection runs locally; indicators are
+experimental and are not certified driving-safety measurements.
+
+## Stage 5: optional low-light preprocessing
+
+Low-light enhancement is off by default. When enabled in the dashboard or
+with `--low-light-enhancement` in the standalone detector, the app estimates
+brightness from a small downsampled grayscale frame. If mean brightness is
+below `65/255`, CLAHE is applied to the LAB luminance channel before
+FaceLandmarker inference. Normal-brightness frames are passed through
+unchanged. The dashboard reports measured brightness, whether the frame is
+considered low-light, and whether CLAHE was applied. The overlay and EAR/MAR
+calculations continue to use the original camera frame and the model's
+returned landmarks; frames with no landmarks still show **No Face Detected**
+and do not compute facial metrics.
+
+Enable the optional enhancement for standalone preview:
+
+```powershell
+.\.venv\Scripts\python.exe .\detector.py --low-light-enhancement
+```
+
+In the dashboard, select **Enhance low light** before starting monitoring.
+The switch is locked while a session is active.
+
 ## Stage 2: drowsiness and distraction prototype
 
 The webcam detector calculates eye aspect ratio (EAR), mouth aspect ratio
@@ -16,9 +43,9 @@ MAR `>= 0.62` for `1.0 s`, or absolute yaw `>= 25°` / pitch `>= 20°` for
 `1.2 s`. Face-presence and tracking confidence default to `0.75`, helping
 discard uncertain tracked faces (for example, when the face is obscured).
 When MediaPipe returns no face landmarks, facial metrics are not calculated
-and pending cue timers are cleared. These are initial tuning values, not medical or safety-certified
-measurements. Head pose is an approximate estimate and depends on camera
-placement, driver position, and lighting.
+and pending cue timers are cleared. These are initial tuning values, not
+medical or safety-certified measurements. Head pose is an approximate
+estimate and depends on camera placement, driver position, and lighting.
 
 The official FaceLandmarker task model is stored at
 `models/face_landmarker.task`. If it is absent, the detector downloads it to a

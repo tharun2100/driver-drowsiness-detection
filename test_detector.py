@@ -13,6 +13,7 @@ from detector import (
     LEFT_EYE_EAR_POINTS,
     DetectionConfig,
     FaceMetrics,
+    LowLightPreprocessor,
     SafetyMonitor,
     create_landmarker,
     eye_aspect_ratio,
@@ -123,6 +124,37 @@ class LandmarkerConfigTests(unittest.TestCase):
         options = create_from_options.call_args.args[0]
         self.assertEqual(options.min_face_presence_confidence, 0.75)
         self.assertEqual(options.min_tracking_confidence, 0.75)
+
+    def test_low_light_clahe_only_runs_when_enabled_and_dark(self) -> None:
+        dark = np.full((120, 160, 3), 20, dtype=np.uint8)
+        bright = np.full((120, 160, 3), 180, dtype=np.uint8)
+        preprocessor = LowLightPreprocessor()
+
+        off_result = preprocessor.process(dark, DetectionConfig())
+        dark_result = preprocessor.process(
+            dark,
+            DetectionConfig(low_light_enhancement=True),
+        )
+        bright_result = preprocessor.process(
+            bright,
+            DetectionConfig(low_light_enhancement=True),
+        )
+
+        self.assertTrue(off_result.low_light)
+        self.assertFalse(off_result.enhancement_applied)
+        self.assertTrue(dark_result.low_light)
+        self.assertTrue(dark_result.enhancement_applied)
+        self.assertFalse(np.array_equal(dark_result.frame, dark))
+        self.assertFalse(bright_result.low_light)
+        self.assertFalse(bright_result.enhancement_applied)
+        self.assertEqual(bright_result.brightness, 180.0)
+
+    def test_default_preprocessing_does_not_modify_frame(self) -> None:
+        frame = np.full((60, 80, 3), 25, dtype=np.uint8)
+        result = LowLightPreprocessor().process(frame, DEFAULT_CONFIG)
+
+        self.assertFalse(result.enhancement_applied)
+        np.testing.assert_array_equal(result.frame, frame)
 
     def test_missing_face_result_does_not_calculate_metrics(self) -> None:
         landmarker = SimpleNamespace(

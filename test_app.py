@@ -13,7 +13,7 @@ from unittest.mock import patch
 import numpy as np
 
 from app import MonitorService, create_app
-from detector import FaceMetrics, FrameOutput, MonitorResult
+from detector import DetectionConfig, FaceMetrics, FrameOutput, MonitorResult
 from event_store import EventStore
 
 
@@ -60,6 +60,7 @@ class FakeAudio:
 class MonitorAppTests(unittest.TestCase):
     def setUp(self) -> None:
         self.camera: FakeCamera | None = None
+        self.camera_factory_calls = 0
         self.landmarker: FakeLandmarker | None = None
         self.audio: FakeAudio | None = None
         self.emit_warning = False
@@ -71,6 +72,7 @@ class MonitorAppTests(unittest.TestCase):
         self.addCleanup(self.event_store.close)
 
         def camera_factory(index: int) -> FakeCamera:
+            self.camera_factory_calls += 1
             self.camera = FakeCamera(index)
             return self.camera
 
@@ -92,6 +94,8 @@ class MonitorAppTests(unittest.TestCase):
             audio: FakeAudio | None,
             previous_status: str | None,
             warning_callback: Callable[[str, float, FaceMetrics | None], None],
+            config: DetectionConfig,
+            _preprocessor: object,
         ) -> FrameOutput:
             if audio is not None:
                 audio.play()
@@ -103,7 +107,14 @@ class MonitorAppTests(unittest.TestCase):
                 if self.emit_warning
                 else MonitorResult("Alert", 0.0, 0.0, 0.0)
             )
-            return FrameOutput(frame, metrics, result)
+            return FrameOutput(
+                frame,
+                metrics,
+                result,
+                brightness=32.0,
+                low_light=True,
+                enhancement_applied=config.low_light_enhancement,
+            )
 
         self.service = MonitorService(
             camera_factory=camera_factory,
@@ -151,7 +162,10 @@ class MonitorAppTests(unittest.TestCase):
         script.close()
 
     def test_start_status_audio_stream_and_stop_lifecycle(self) -> None:
-        started = self.client.post("/api/start", json={"audio_enabled": True})
+        started = self.client.post(
+            "/api/start",
+            json={"audio_enabled": True, "low_light_enhancement": True},
+        )
         self.assertEqual(started.status_code, 202)
         self._wait_for_frame()
 
@@ -163,6 +177,10 @@ class MonitorAppTests(unittest.TestCase):
         self.assertEqual(status["yaw"], 1.5)
         self.assertEqual(status["pitch"], -2.0)
         self.assertTrue(status["audio_enabled"])
+        self.assertEqual(status["brightness"], 32.0)
+        self.assertTrue(status["low_light"])
+        self.assertTrue(status["low_light_enhancement"])
+        self.assertTrue(status["enhancement_applied"])
         self.assertIsNotNone(self.audio)
         self.assertGreater(self.audio.play_count, 0)
 
@@ -229,11 +247,42 @@ class MonitorAppTests(unittest.TestCase):
         start = self.client.post("/api/start", json={"audio_enabled": "yes"})
         toggle = self.client.post("/api/audio", json={"enabled": 1})
         non_object = self.client.post("/api/start", json=[])
+        invalid_low_light = self.client.post(
+            "/api/start", json={"low_light_enhancement": "true"}
+        )
 
         self.assertEqual(start.status_code, 400)
         self.assertEqual(toggle.status_code, 400)
         self.assertEqual(non_object.status_code, 400)
+        self.assertEqual(invalid_low_light.status_code, 400)
         self.assertFalse(self.service.snapshot()["running"])
+
+    def test_duplicate_start_requests_share_one_monitor_session(self) -> None:
+        first = self.client.post("/api/start", json={"low_light_enhancement": True})
+        self._wait_for_frame()
+        second = self.client.post("/api/start", json={"low_light_enhancement": False})
+
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(second.status_code, 202)
+        self.assertEqual(
+            first.get_json()["session_id"], second.get_json()["session_id"]
+        )
+        self.assertTrue(second.get_json()["low_light_enhancement"])
+        self.assertIsNotNone(self.camera)
+        self.assertTrue(self.camera.frame_read.is_set())
+        self.assertEqual(self.camera_factory_calls, 1)
+        self.assertEqual(
+            len(
+                [
+                    event
+                    for event in self.client.get("/api/events?limit=20").get_json()[
+                        "events"
+                    ]
+                    if event["event_type"] == "session_start"
+                ]
+            ),
+            1,
+        )
 
     def test_audio_toggle_can_be_set_before_monitor_starts(self) -> None:
         response = self.client.post("/api/audio", json={"enabled": True})

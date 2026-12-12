@@ -20,7 +20,7 @@
 
       <section class="intro">
         <div>
-          <p class="eyebrow">SMART DRIVER SAFETY SYSTEM / STAGE 4</p>
+          <p class="eyebrow">SMART DRIVER SAFETY SYSTEM / STAGE 5</p>
           <h1>Stay focused.<br><span>Stay safe.</span></h1>
           <p class="intro-copy">A local, real-time view of attention and drowsiness cues.</p>
         </div>
@@ -61,6 +61,11 @@
               <span class="toggle-track" aria-hidden="true"></span>
               <span>Audio alerts</span>
             </label>
+            <label class="audio-toggle enhancement-toggle">
+              <input id="low-light-toggle" type="checkbox">
+              <span class="toggle-track" aria-hidden="true"></span>
+              <span>Enhance low light</span>
+            </label>
           </div>
           <p id="error-message" class="error-message" role="alert" hidden></p>
         </article>
@@ -79,6 +84,7 @@
             <div class="metric"><span>Head yaw</span><strong id="metric-yaw">—</strong><small>DEGREES</small></div>
             <div class="metric"><span>Head pitch</span><strong id="metric-pitch">—</strong><small>DEGREES</small></div>
             <div class="metric metric-wide"><span>Processing rate</span><strong><span id="metric-fps">0.0</span> <small>FPS</small></strong></div>
+            <div class="metric metric-wide lighting-metric"><span>Frame lighting</span><strong id="metric-light">—</strong></div>
           </div>
           <div class="warning-section">
             <p class="eyebrow">ACTIVE CUE DURATION</p>

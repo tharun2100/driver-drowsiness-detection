@@ -7,6 +7,8 @@ const errorMessage = document.querySelector("#error-message");
 const startButton = document.querySelector("#start-button");
 const stopButton = document.querySelector("#stop-button");
 const audioToggle = document.querySelector("#audio-toggle");
+const lowLightToggle = document.querySelector("#low-light-toggle");
+let lowLightPreferenceDirty = false;
 const summaryTotal = document.querySelector("#summary-total");
 const recentEvents = document.querySelector("#recent-events");
 const countFields = {
@@ -22,6 +24,7 @@ const fields = {
   pitch: document.querySelector("#metric-pitch"),
   fps: document.querySelector("#metric-fps"),
   videoFps: document.querySelector("#video-fps"),
+  light: document.querySelector("#metric-light"),
   eyes: document.querySelector("#duration-eyes"),
   yawn: document.querySelector("#duration-yawn"),
   away: document.querySelector("#duration-away"),
@@ -43,16 +46,23 @@ function updateDashboard(state) {
   feedState.textContent = state.running ? "STREAMING" : "OFFLINE";
   startButton.disabled = state.running;
   stopButton.disabled = !state.running;
+  lowLightToggle.disabled = state.running;
   fields.ear.textContent = formatNumber(state.ear);
   fields.mar.textContent = formatNumber(state.mar);
   fields.yaw.textContent = formatNumber(state.yaw, 1);
   fields.pitch.textContent = formatNumber(state.pitch, 1);
   fields.fps.textContent = `${formatNumber(state.fps, 1)} `;
   fields.videoFps.textContent = `${formatNumber(state.fps, 1)} FPS`;
+  fields.light.textContent = state.brightness === null
+    ? "—"
+    : `${state.low_light ? "Low" : "Normal"} · ${formatNumber(state.brightness, 0)}/255${state.enhancement_applied ? " · CLAHE" : ""}`;
   fields.eyes.textContent = `${formatNumber(state.eye_closed_seconds, 1)} s`;
   fields.yawn.textContent = `${formatNumber(state.yawn_seconds, 1)} s`;
   fields.away.textContent = `${formatNumber(state.looking_away_seconds, 1)} s`;
   audioToggle.checked = Boolean(state.audio_enabled);
+  if (!lowLightPreferenceDirty) {
+    lowLightToggle.checked = Boolean(state.low_light_enhancement);
+  }
 
   const error = state.error || state.audio_error || state.event_log_error;
   errorMessage.textContent = error || "";
@@ -84,7 +94,10 @@ startButton.addEventListener("click", async () => {
   try {
     updateDashboard(await requestJson("/api/start", {
       method: "POST",
-      body: JSON.stringify({ audio_enabled: audioToggle.checked }),
+      body: JSON.stringify({
+        audio_enabled: audioToggle.checked,
+        low_light_enhancement: lowLightToggle.checked,
+      }),
     }));
     await refreshStatus();
   } catch (error) {
@@ -110,6 +123,10 @@ audioToggle.addEventListener("change", async () => {
   } catch (error) {
     showError(error);
   }
+});
+
+lowLightToggle.addEventListener("change", () => {
+  lowLightPreferenceDirty = true;
 });
 
 function showError(error) {

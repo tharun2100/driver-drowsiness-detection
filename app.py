@@ -9,6 +9,7 @@ import logging
 import threading
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -20,7 +21,8 @@ from detector import (
     AudioAlert,
     DetectionConfig,
     FaceMetrics,
-    MonitorResult,
+    FrameOutput,
+    LowLightPreprocessor,
     SafetyMonitor,
     create_landmarker,
     process_frame,
@@ -69,6 +71,10 @@ class MonitorService:
         self._frame_sequence = 0
         self._session_id: str | None = None
         self._event_log_error: str | None = None
+        self._session_config = config
+        self._brightness: float | None = None
+        self._low_light = False
+        self._enhancement_applied = False
 
     def snapshot(self) -> dict[str, Any]:
         with self._condition:
@@ -93,15 +99,31 @@ class MonitorService:
                 "error": self._error,
                 "event_log_error": self._event_log_error,
                 "session_id": self._session_id,
+                "brightness": round(self._brightness, 1)
+                if self._brightness is not None
+                else None,
+                "low_light": self._low_light,
+                "low_light_enhancement": self._session_config.low_light_enhancement,
+                "enhancement_applied": self._enhancement_applied,
             }
 
-    def start(self, audio_enabled: bool = False) -> dict[str, Any]:
+    def start(
+        self,
+        audio_enabled: bool = False,
+        low_light_enhancement: bool | None = None,
+    ) -> dict[str, Any]:
         with self._condition:
             if self._thread is not None and self._thread.is_alive():
-                self._audio_enabled = audio_enabled
-                self._condition.notify_all()
                 return self.snapshot()
 
+            self._session_config = replace(
+                self.config,
+                low_light_enhancement=(
+                    self.config.low_light_enhancement
+                    if low_light_enhancement is None
+                    else low_light_enhancement
+                ),
+            )
             self._stop_event.clear()
             self._running = True
             self._status = "Starting"
@@ -116,6 +138,9 @@ class MonitorService:
             self._event_log_error = None
             self._jpeg = None
             self._frame_sequence = 0
+            self._brightness = None
+            self._low_light = False
+            self._enhancement_applied = False
             self._session_id = self.event_store.start_session()
             self._thread = threading.Thread(
                 target=self._run,
@@ -203,19 +228,21 @@ class MonitorService:
     def _publish_frame(
         self,
         jpeg: bytes,
-        metrics: FaceMetrics | None,
-        monitor_result: MonitorResult,
+        output: FrameOutput,
         fps: float,
     ) -> None:
         with self._condition:
             self._jpeg = jpeg
             self._frame_sequence += 1
-            self._metrics = metrics
-            self._status = monitor_result.status
-            self._eye_closed_seconds = monitor_result.eye_closed_seconds
-            self._yawn_seconds = monitor_result.yawn_seconds
-            self._looking_away_seconds = monitor_result.looking_away_seconds
+            self._metrics = output.metrics
+            self._status = output.monitor.status
+            self._eye_closed_seconds = output.monitor.eye_closed_seconds
+            self._yawn_seconds = output.monitor.yawn_seconds
+            self._looking_away_seconds = output.monitor.looking_away_seconds
             self._fps = fps
+            self._brightness = output.brightness
+            self._low_light = output.low_light
+            self._enhancement_applied = output.enhancement_applied
             self._condition.notify_all()
 
     def _run(self) -> None:
@@ -223,12 +250,15 @@ class MonitorService:
         audio: AudioAlert | None = None
         audio_active = False
         try:
-            with self._landmarker_factory(self.config) as landmarker:
+            with self._condition:
+                session_config = self._session_config
+            with self._landmarker_factory(session_config) as landmarker:
                 camera = self._camera_factory(0)
                 if not camera.isOpened():
                     raise RuntimeError("Could not open webcam at camera index 0.")
 
-                monitor = SafetyMonitor(self.config)
+                monitor = SafetyMonitor(session_config)
+                low_light_preprocessor = LowLightPreprocessor(session_config)
                 start_time = time.perf_counter()
                 frame_count = 0
                 last_timestamp_ms = -1
@@ -301,14 +331,14 @@ class MonitorService:
                         audio,
                         previous_status,
                         log_warning,
+                        session_config,
+                        low_light_preprocessor,
                     )
                     previous_status = output.monitor.status
                     encoded, jpeg = cv2.imencode(".jpg", output.frame)
                     if not encoded:
                         raise RuntimeError("Could not encode the webcam frame as JPEG.")
-                    self._publish_frame(
-                        jpeg.tobytes(), output.metrics, output.monitor, fps
-                    )
+                    self._publish_frame(jpeg.tobytes(), output, fps)
         except Exception as exc:
             LOGGER.exception("Webcam monitor stopped with an error")
             with self._condition:
@@ -426,7 +456,15 @@ def create_app(monitor: MonitorService | None = None) -> Flask:
         audio_enabled = payload.get("audio_enabled", False)
         if not isinstance(audio_enabled, bool):
             return jsonify({"error": "audio_enabled must be a boolean."}), 400
-        snapshot = service.start(audio_enabled=audio_enabled)
+        low_light_enhancement = payload.get(
+            "low_light_enhancement", service.config.low_light_enhancement
+        )
+        if not isinstance(low_light_enhancement, bool):
+            return jsonify({"error": "low_light_enhancement must be a boolean."}), 400
+        snapshot = service.start(
+            audio_enabled=audio_enabled,
+            low_light_enhancement=low_light_enhancement,
+        )
         return jsonify(snapshot), 202
 
     @flask_app.post("/api/stop")

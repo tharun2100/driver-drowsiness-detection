@@ -10,7 +10,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -66,6 +66,10 @@ class DetectionConfig:
     min_face_detection_confidence: float = 0.5
     min_face_presence_confidence: float = 0.75
     min_tracking_confidence: float = 0.75
+    low_light_enhancement: bool = False
+    low_light_brightness_threshold: float = 65.0
+    low_light_clahe_clip_limit: float = 2.0
+    low_light_clahe_grid_size: int = 8
 
 
 DEFAULT_CONFIG = DetectionConfig()
@@ -92,6 +96,47 @@ class FrameOutput:
     frame: np.ndarray
     metrics: FaceMetrics | None
     monitor: MonitorResult
+    brightness: float = 0.0
+    low_light: bool = False
+    enhancement_applied: bool = False
+
+
+@dataclass(frozen=True)
+class PreprocessedFrame:
+    frame: np.ndarray
+    brightness: float
+    low_light: bool
+    enhancement_applied: bool
+
+
+class LowLightPreprocessor:
+    """Measure frame brightness and optionally apply CLAHE to LAB luminance."""
+
+    def __init__(self, config: DetectionConfig = DEFAULT_CONFIG) -> None:
+        self._clahe = cv2.createCLAHE(
+            clipLimit=config.low_light_clahe_clip_limit,
+            tileGridSize=(
+                config.low_light_clahe_grid_size,
+                config.low_light_clahe_grid_size,
+            ),
+        )
+
+    def process(
+        self, frame: np.ndarray, config: DetectionConfig = DEFAULT_CONFIG
+    ) -> PreprocessedFrame:
+        sample = cv2.resize(frame, (64, 64), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY)
+        brightness = float(cv2.mean(gray)[0])
+        low_light = brightness < config.low_light_brightness_threshold
+        if not (config.low_light_enhancement and low_light):
+            return PreprocessedFrame(frame, brightness, low_light, False)
+
+        lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+        lightness, a_channel, b_channel = cv2.split(lab)
+        enhanced_lightness = self._clahe.apply(lightness)
+        enhanced_lab = cv2.merge((enhanced_lightness, a_channel, b_channel))
+        enhanced = cv2.cvtColor(enhanced_lab, cv2.COLOR_LAB2BGR)
+        return PreprocessedFrame(enhanced, brightness, low_light, True)
 
 
 def ensure_model() -> Path:
@@ -388,6 +433,9 @@ def _draw_status(
     fps: float,
     metrics: FaceMetrics | None,
     result: MonitorResult,
+    brightness: float,
+    low_light: bool,
+    enhancement_applied: bool,
 ) -> None:
     color = STATUS_COLORS[status]
     height, width = frame.shape[:2]
@@ -417,6 +465,18 @@ def _draw_status(
         0.65,
         (255, 255, 0),
         2,
+        cv2.LINE_AA,
+    )
+    lighting_label = "LOW LIGHT" if low_light else "LIGHT OK"
+    enhancement_label = " + CLAHE" if enhancement_applied else ""
+    cv2.putText(
+        frame,
+        f"{lighting_label}: {brightness:.0f}/255{enhancement_label}",
+        (20, 96),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (100, 220, 255) if low_light else (220, 220, 220),
+        1,
         cv2.LINE_AA,
     )
     if metrics is None:
@@ -473,9 +533,13 @@ def process_frame(
     warning_callback: Callable[
         [str, float, FaceMetrics | None], None
     ] | None = None,
+    config: DetectionConfig = DEFAULT_CONFIG,
+    low_light_preprocessor: LowLightPreprocessor | None = None,
 ) -> FrameOutput:
     """Run the shared detection, state update, optional alert, and overlay path."""
-    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    preprocessor = low_light_preprocessor or LowLightPreprocessor(config)
+    prepared = preprocessor.process(frame, config)
+    rgb_frame = cv2.cvtColor(prepared.frame, cv2.COLOR_BGR2RGB)
     image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
     detection = landmarker.detect_for_video(image, timestamp_ms)
 
@@ -504,8 +568,24 @@ def process_frame(
         }
         warning_callback(result.status, durations[result.status], metrics)
 
-    _draw_status(frame, result.status, fps, metrics, result)
-    return FrameOutput(frame, metrics, result)
+    _draw_status(
+        frame,
+        result.status,
+        fps,
+        metrics,
+        result,
+        prepared.brightness,
+        prepared.low_light,
+        prepared.enhancement_applied,
+    )
+    return FrameOutput(
+        frame,
+        metrics,
+        result,
+        prepared.brightness,
+        prepared.low_light,
+        prepared.enhancement_applied,
+    )
 
 
 def run_webcam(
@@ -515,6 +595,7 @@ def run_webcam(
 ) -> int:
     alert = AudioAlert() if audio_alert else None
     monitor = SafetyMonitor(config)
+    low_light_preprocessor = LowLightPreprocessor(config)
     try:
         with create_landmarker(config) as landmarker:
             camera = cv2.VideoCapture(0)
@@ -553,6 +634,8 @@ def run_webcam(
                         fps,
                         audio_alert,
                         previous_status,
+                        config=config,
+                        low_light_preprocessor=low_light_preprocessor,
                     )
                     previous_status = output.monitor.status
                     cv2.imshow("Smart Driver Safety System - Stage 2", output.frame)
@@ -582,6 +665,14 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Play a short pygame tone when Drowsy, Yawning, or Distracted begins.",
     )
+    parser.add_argument(
+        "--low-light-enhancement",
+        action="store_true",
+        help=(
+            "Apply CLAHE to frame luminance only when brightness is below the "
+            "configured threshold."
+        ),
+    )
     args = parser.parse_args()
     if args.max_frames is not None and args.max_frames < 1:
         parser.error("--max-frames must be greater than zero.")
@@ -595,6 +686,10 @@ if __name__ == "__main__":
             run_webcam(
                 max_frames=arguments.max_frames,
                 audio_alert=arguments.audio_alert,
+                config=replace(
+                    DEFAULT_CONFIG,
+                    low_light_enhancement=arguments.low_light_enhancement,
+                ),
             )
         )
     except RuntimeError as exc:
