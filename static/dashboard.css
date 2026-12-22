@@ -27,10 +27,28 @@ body {
 button, input { font: inherit; }
 
 .shell { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
-.topbar { height: 78px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
+.topbar { height: 78px; display: flex; align-items: center; justify-content: space-between; padding-right: 158px; border-bottom: 1px solid var(--line); }
 .brand { display: flex; gap: 11px; align-items: center; color: var(--text); text-decoration: none; font: 700 13px "Space Grotesk", sans-serif; letter-spacing: .13em; }
 .brand-mark { display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid #477b72; border-radius: 10px 4px 10px 4px; color: var(--mint); font-size: 17px; }
 .brand-accent { color: var(--mint); }
+.about-button { position: fixed; z-index: 20; top: 19px; right: max(24px, calc((100vw - 1180px) / 2)); min-height: 39px; white-space: nowrap; }
+.about-dialog { width: min(760px, calc(100vw - 32px)); max-height: min(86vh, 840px); padding: 0; overflow: auto; border: 1px solid #43545f; border-radius: 14px; background: var(--panel); color: var(--text); box-shadow: 0 24px 80px rgb(0 0 0 / 55%); }
+.about-dialog::backdrop { background: rgb(5 10 14 / 76%); backdrop-filter: blur(3px); }
+.about-dialog-header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; padding: 20px 24px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.about-dialog-header .eyebrow { margin-bottom: 5px; }
+.about-close { display: grid; width: 36px; height: 36px; place-items: center; border: 1px solid #3a4b57; border-radius: 8px; background: #202e39; color: var(--text); cursor: pointer; font-size: 24px; line-height: 1; }
+.about-close:hover { border-color: #70808a; background: #293945; }
+.about-close:focus-visible, .about-button:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+.about-dialog-content { display: grid; gap: 20px; padding: 22px 24px 26px; }
+.about-dialog-content section { min-width: 0; }
+.about-dialog-content h3 { margin: 0 0 7px; color: var(--mint); font: 600 13px "Space Grotesk", sans-serif; }
+.about-dialog-content p { margin: 0; color: #c3ced5; font-size: 12px; line-height: 1.65; }
+.about-table-wrap { overflow-x: auto; border: 1px solid #293945; border-radius: 8px; }
+.about-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 11px; }
+.about-table th, .about-table td { padding: 10px 12px; border-bottom: 1px solid #293945; white-space: nowrap; }
+.about-table th { background: #192630; color: var(--muted); font: 9px "DM Mono", monospace; letter-spacing: .06em; text-transform: uppercase; }
+.about-table td { color: #dce5eb; }
+.about-table tbody tr:last-child td { border-bottom: 0; }
 .stage-label, .eyebrow, .feed-indicator, .telemetry-live, footer, .video-overlay { font-family: "DM Mono", monospace; letter-spacing: .08em; }
 .stage-label { color: var(--muted); font-size: 10px; }
 .live-dot { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 10px rgb(101 224 176 / 50%); }
@@ -144,7 +162,11 @@ footer { display: flex; justify-content: space-between; gap: 12px; padding: 22px
 @media (max-width: 540px) {
   .shell { width: min(100% - 28px, 1180px); }
   .topbar { height: 64px; }
-  .stage-label { font-size: 8px; }
+  .topbar { padding-right: 142px; }
+  .stage-label { display: none; }
+  .about-button { top: 12px; right: 14px; min-height: 38px; padding: 0 11px; font-size: 10px; }
+  .about-dialog-header { padding: 17px 17px 14px; }
+  .about-dialog-content { gap: 17px; padding: 18px 17px 22px; }
   .intro { align-items: flex-start; flex-direction: column; padding: 30px 0 22px; }
   .status-card { width: 100%; min-width: 0; }
   .video-card, .telemetry { padding: 15px; }

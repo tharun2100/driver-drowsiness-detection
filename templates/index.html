@@ -17,6 +17,10 @@
         </a>
         <span class="stage-label"><span class="live-dot"></span> LOCAL MONITOR</span>
       </header>
+      <button id="about-button" class="button button-secondary about-button"
+              type="button" aria-haspopup="dialog" aria-controls="about-dialog">
+        About &amp; Abstract
+      </button>
 
       <section class="intro">
         <div>
@@ -150,5 +154,51 @@
         <span>Processing stays on this device</span>
       </footer>
     </main>
+
+    <dialog id="about-dialog" class="about-dialog" aria-modal="true"
+            aria-labelledby="about-title" aria-describedby="about-abstract">
+      <div class="about-dialog-header">
+        <div>
+          <p class="eyebrow">PROJECT INFORMATION</p>
+          <h2 id="about-title">About &amp; Abstract</h2>
+        </div>
+        <button id="about-close" class="about-close" type="button"
+                aria-label="Close About and Abstract dialog">&times;</button>
+      </div>
+      <div class="about-dialog-content">
+        <section aria-labelledby="project-title-heading">
+          <h3 id="project-title-heading">Project Title</h3>
+          <p>Smart Driver Safety System Using Real-Time Eye and Mouth Behaviour Analysis</p>
+        </section>
+        <section aria-labelledby="course-heading">
+          <h3 id="course-heading">Course &amp; Batch</h3>
+          <p>Mini Project (BIS586) &bull; Batch B40 &bull; Dept. of Information Science &amp; Engineering (IS&amp;E) &bull; 5th Sem &bull; JNN College of Engineering, Shivamogga (National Education Society&reg;)</p>
+        </section>
+        <section aria-labelledby="abstract-heading">
+          <h3 id="abstract-heading">Project Abstract</h3>
+          <p id="about-abstract">This local-first driver safety prototype uses MediaPipe FaceLandmarker with OpenCV to analyze facial landmarks from a live camera feed. Eye aspect ratio (EAR), mouth aspect ratio (MAR), and head-pose cues are evaluated with persistence timers to distinguish sustained drowsiness, yawning, and distraction from brief movements. Optional CLAHE enhancement is gated by measured frame brightness below 65/255. A drowsiness warning latches a repeating alarm until the driver acknowledges “I Am Awake — Stop Alarm”; the response delay is recorded. Recent events are analyzed over a rolling 10-minute window to provide fatigue and rest guidance. Events are logged locally in SQLite, with CSV export available from the dashboard.</p>
+        </section>
+        <section aria-labelledby="presented-by-heading">
+          <h3 id="presented-by-heading">Presented By</h3>
+          <div class="about-table-wrap">
+            <table class="about-table">
+              <thead>
+                <tr><th scope="col">Name</th><th scope="col">USN</th><th scope="col">Branch &amp; Sem</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>SAGARCHANDRA Y</td><td>4JN24IS134</td><td>IS&amp;E &bull; 5th Sem</td></tr>
+                <tr><td>THARUN M</td><td>4JN24IS173</td><td>IS&amp;E &bull; 5th Sem</td></tr>
+                <tr><td>SAGAR V S</td><td>4JN24IS133</td><td>IS&amp;E &bull; 5th Sem</td></tr>
+                <tr><td>SHREYAS K</td><td>4JN24IS151</td><td>IS&amp;E &bull; 5th Sem</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section aria-labelledby="guidance-heading">
+          <h3 id="guidance-heading">Under Guidance Of</h3>
+          <p>NAGASHRI, B.E (CSE), M.Tech (CSE), Assistant Professor, Dept. of IS&amp;E, JNNCE, Shivamogga</p>
+        </section>
+      </div>
+    </dialog>
   </body>
 </html>

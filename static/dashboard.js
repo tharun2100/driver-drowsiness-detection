@@ -10,6 +10,9 @@ const audioToggle = document.querySelector("#audio-toggle");
 const lowLightToggle = document.querySelector("#low-light-toggle");
 const awakeAckBanner = document.querySelector("#awake-ack-banner");
 const awakeAckButton = document.querySelector("#awake-ack-button");
+const aboutButton = document.querySelector("#about-button");
+const aboutDialog = document.querySelector("#about-dialog");
+const aboutCloseButton = document.querySelector("#about-close");
 let lowLightPreferenceDirty = false;
 const summaryTotal = document.querySelector("#summary-total");
 const recentEvents = document.querySelector("#recent-events");
@@ -160,6 +163,18 @@ awakeAckButton.addEventListener("click", async () => {
   } finally {
     awakeAckButton.disabled = false;
   }
+});
+
+aboutButton.addEventListener("click", () => {
+  aboutDialog.showModal();
+});
+
+aboutCloseButton.addEventListener("click", () => {
+  aboutDialog.close();
+});
+
+aboutDialog.addEventListener("click", (event) => {
+  if (event.target === aboutDialog) aboutDialog.close();
 });
 
 lowLightToggle.addEventListener("change", () => {
