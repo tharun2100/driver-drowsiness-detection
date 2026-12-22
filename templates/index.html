@@ -3,155 +3,312 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#101923">
-    <title>Smart Driver Safety System</title>
+    <meta name="theme-color" content="#f5f5f7">
+    <title>DriverGuard — Smart Driver Safety System</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
     <script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>
   </head>
   <body>
-    <main class="shell">
-      <header class="topbar">
+    <header class="topbar" role="banner">
+      <div class="topbar-inner">
         <a class="brand" href="/" aria-label="Smart Driver Safety System home">
-          <span class="brand-mark" aria-hidden="true">S</span>
-          <span>DRIVER<span class="brand-accent">GUARD</span></span>
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/>
+              <circle cx="12" cy="12" r="2.75"/>
+            </svg>
+          </span>
+          <span class="brand-copy">
+            <span class="brand-title">DriverGuard</span>
+            <span class="brand-sub">Smart Driver Safety</span>
+          </span>
         </a>
-        <span class="stage-label"><span class="live-dot"></span> LOCAL MONITOR</span>
-      </header>
-      <button id="about-button" class="button button-secondary about-button"
-              type="button" aria-haspopup="dialog" aria-controls="about-dialog">
-        About &amp; Abstract
-      </button>
 
-      <section class="intro">
-        <div>
-          <p class="eyebrow">SMART DRIVER SAFETY SYSTEM / STAGE 5</p>
-          <h1>Stay focused.<br><span>Stay safe.</span></h1>
-          <p class="intro-copy">A local, real-time view of attention and drowsiness cues.</p>
+        <div class="topbar-telemetry">
+          <span class="edge-pill" aria-live="polite">
+            <span id="edge-dot" class="status-dot" aria-hidden="true"></span>
+            <span id="edge-status-label">Offline · Local Edge</span>
+          </span>
+          <div class="session-clock" aria-label="Session elapsed time">
+            <span class="clock-label">Session</span>
+            <time id="session-timer" class="tabular-num">00:00:00</time>
+          </div>
+          <a class="button button-pill topbar-export" href="/api/export.csv">
+            Export CSV
+          </a>
         </div>
-        <div class="status-card">
-          <span class="eyebrow">CURRENT STATE</span>
-          <span id="status-badge" class="status-badge status-stopped" role="status">Stopped</span>
-          <span id="connection-note" class="muted">Monitoring is off</span>
-        </div>
-      </section>
+      </div>
+    </header>
 
-      <section id="awake-ack-banner" class="awake-ack-banner" aria-live="assertive" hidden>
-        <div>
-          <strong>Drowsiness detected</strong>
-          <span>Acknowledge only when it is safe to do so.</span>
+    <button id="about-button" class="button button-pill about-button"
+            type="button" aria-haspopup="dialog" aria-controls="about-dialog">
+      About &amp; Abstract
+    </button>
+
+    <main class="shell">
+      <section id="awake-ack-banner" class="awake-ack-banner" aria-live="assertive" role="alert" hidden>
+        <div class="awake-ack-copy">
+          <div class="awake-ack-title-row">
+            <span class="alarm-badge">Drowsiness Alert</span>
+            <strong>Drowsiness detected — Confirm you are awake</strong>
+          </div>
+          <span>Acknowledge only when it is safe to do so. Response delay is saved to the session log.</span>
         </div>
-        <button id="awake-ack-button" class="awake-ack-button" type="button">
-          I Am Awake — Stop Alarm
-        </button>
+        <div class="awake-ack-actions">
+          <div class="ack-timer-box">
+            <span class="ack-timer-label">Unacknowledged</span>
+            <strong id="ack-elapsed" class="tabular-num">0.0 s</strong>
+          </div>
+          <button id="awake-ack-button" class="awake-ack-button" type="button">
+            I Am Awake — Stop Alarm
+          </button>
+        </div>
       </section>
 
       <section class="dashboard" aria-label="Driver monitoring dashboard">
         <article class="video-card panel">
           <div class="panel-heading">
-            <div>
-              <p class="eyebrow">CAMERA FEED</p>
+            <div class="heading-group">
+              <p class="eyebrow">Optical Sensor · Camera 01</p>
               <h2>Live monitoring</h2>
             </div>
-            <span class="feed-indicator"><span class="live-dot"></span> <span id="feed-state">OFFLINE</span></span>
+            <span class="feed-indicator">
+              <span id="feed-dot" class="status-dot" aria-hidden="true"></span>
+              <span id="feed-state">Offline</span>
+            </span>
           </div>
+
           <div class="video-frame">
             <img id="video-feed" alt="Live webcam feed with face landmarks" hidden>
             <div id="video-placeholder" class="video-placeholder">
-              <span class="camera-icon" aria-hidden="true">◉</span>
+              <span class="camera-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14.5 4h-5L7.5 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3.5L14.5 4Z"/>
+                  <circle cx="12" cy="13" r="3.5"/>
+                </svg>
+              </span>
               <strong>Camera feed is paused</strong>
-              <span>Start monitoring to view the live analysis.</span>
+              <span>Start monitoring to begin local MediaPipe FaceLandmarker analysis.</span>
             </div>
-            <div class="video-overlay">CAM 01 <span id="video-fps">0.0 FPS</span></div>
+            <div class="video-overlay">
+              <span>CAM 01 · Local</span>
+              <span id="video-clahe-tag" class="tabular-num">CLAHE Standby</span>
+              <span id="video-fps" class="tabular-num">0.0 FPS</span>
+            </div>
           </div>
+
           <div class="controls">
-            <button id="start-button" class="button button-primary" type="button">
-              <span aria-hidden="true">▶</span> Start monitoring
-            </button>
-            <button id="stop-button" class="button button-secondary" type="button" disabled>
-              <span aria-hidden="true">■</span> Stop
-            </button>
-            <label class="audio-toggle">
-              <input id="audio-toggle" type="checkbox">
-              <span class="toggle-track" aria-hidden="true"></span>
-              <span>Audio alerts</span>
-            </label>
-            <label class="audio-toggle enhancement-toggle">
-              <input id="low-light-toggle" type="checkbox">
-              <span class="toggle-track" aria-hidden="true"></span>
-              <span>Enhance low light</span>
-            </label>
+            <div class="segmented-actions" role="group" aria-label="Monitoring session controls">
+              <button id="start-button" class="button button-primary" type="button">
+                <span aria-hidden="true">&#9654;</span> Start monitoring
+              </button>
+              <button id="stop-button" class="button button-secondary" type="button" disabled>
+                <span aria-hidden="true">&#9632;</span> Stop
+              </button>
+            </div>
+
+            <div class="settings-switches">
+              <label class="switch-control">
+                <span class="switch-label">Audio alerts</span>
+                <input id="audio-toggle" type="checkbox">
+                <span class="toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="switch-control">
+                <span class="switch-label">
+                  Enhance low light
+                  <span class="gate-tag tabular-num">CLAHE &lt; 65/255</span>
+                </span>
+                <input id="low-light-toggle" type="checkbox">
+                <span class="toggle-track" aria-hidden="true"></span>
+              </label>
+            </div>
           </div>
+
           <p id="error-message" class="error-message" role="alert" hidden></p>
         </article>
 
-        <aside class="telemetry panel">
+        <aside class="telemetry panel" aria-label="Driver signals and diagnostics">
           <div class="panel-heading">
-            <div>
-              <p class="eyebrow">LIVE TELEMETRY</p>
+            <div class="heading-group">
+              <p class="eyebrow">Cabin Diagnostics</p>
               <h2>Driver signals</h2>
             </div>
-            <span class="telemetry-live"><span class="live-dot"></span> LIVE</span>
+            <span class="telemetry-live">
+              <span id="telemetry-dot" class="status-dot" aria-hidden="true"></span>
+              <span id="telemetry-state">Standby</span>
+            </span>
           </div>
+
+          <div class="status-strip">
+            <div class="status-strip-copy">
+              <span class="status-strip-label">Driver State</span>
+              <span id="connection-note" class="connection-note">Monitoring is off</span>
+            </div>
+            <span id="status-badge" class="status-badge status-neutral" role="status">Stopped</span>
+          </div>
+
           <div class="metric-grid">
-            <div class="metric"><span>Eye aspect ratio</span><strong id="metric-ear">—</strong><small>EAR</small></div>
-            <div class="metric"><span>Mouth opening</span><strong id="metric-mar">—</strong><small>MAR</small></div>
-            <div class="metric"><span>Head yaw</span><strong id="metric-yaw">—</strong><small>DEGREES</small></div>
-            <div class="metric"><span>Head pitch</span><strong id="metric-pitch">—</strong><small>DEGREES</small></div>
-            <div class="metric metric-wide"><span>Processing rate</span><strong><span id="metric-fps">0.0</span> <small>FPS</small></strong></div>
-            <div class="metric metric-wide lighting-metric"><span>Frame lighting</span><strong id="metric-light">—</strong></div>
+            <div class="metric">
+              <div class="metric-head">
+                <span>Eye aspect ratio</span>
+                <small class="tabular-num">&lt; 0.21</small>
+              </div>
+              <strong id="metric-ear" class="tabular-num">—</strong>
+            </div>
+            <div class="metric">
+              <div class="metric-head">
+                <span>Mouth opening</span>
+                <small class="tabular-num">&ge; 0.62</small>
+              </div>
+              <strong id="metric-mar" class="tabular-num">—</strong>
+            </div>
+            <div class="metric">
+              <div class="metric-head">
+                <span>Head yaw</span>
+                <small class="tabular-num">&plusmn;25&deg;</small>
+              </div>
+              <strong id="metric-yaw" class="tabular-num">—</strong>
+            </div>
+            <div class="metric">
+              <div class="metric-head">
+                <span>Head pitch</span>
+                <small class="tabular-num">&plusmn;20&deg;</small>
+              </div>
+              <strong id="metric-pitch" class="tabular-num">—</strong>
+            </div>
+            <div class="metric metric-compact">
+              <div class="metric-head">
+                <span>Processing rate</span>
+                <small>FPS</small>
+              </div>
+              <strong id="metric-fps" class="tabular-num">0.0</strong>
+            </div>
+            <div class="metric metric-compact">
+              <div class="metric-head">
+                <span>Last ack delay</span>
+                <small>Response</small>
+              </div>
+              <strong id="metric-ack-delay" class="tabular-num">—</strong>
+            </div>
+            <div class="metric metric-wide lighting-metric">
+              <div class="metric-head">
+                <span>Frame brightness &amp; CLAHE gate</span>
+                <small class="tabular-num">&lt; 65/255</small>
+              </div>
+              <strong id="metric-light" class="tabular-num">—</strong>
+            </div>
           </div>
+
           <div class="warning-section">
-            <p class="eyebrow">ACTIVE CUE DURATION</p>
-            <div class="duration-row"><span><i class="cue-dot cue-drowsy"></i> Eye closure</span><strong id="duration-eyes">0.0 s</strong></div>
-            <div class="duration-row"><span><i class="cue-dot cue-yawn"></i> Mouth open</span><strong id="duration-yawn">0.0 s</strong></div>
-            <div class="duration-row"><span><i class="cue-dot cue-away"></i> Looking away</span><strong id="duration-away">0.0 s</strong></div>
+            <p class="eyebrow">Persistence Timers</p>
+            <div class="grouped-timers">
+              <div class="duration-item">
+                <div class="duration-row">
+                  <span><i class="cue-dot cue-drowsy" aria-hidden="true"></i> Eye closure (1.0 s gate)</span>
+                  <strong id="duration-eyes" class="tabular-num">0.0 s</strong>
+                </div>
+                <div class="cue-meter" aria-hidden="true"><span id="bar-eyes" class="cue-fill cue-fill-drowsy"></span></div>
+              </div>
+              <div class="duration-item">
+                <div class="duration-row">
+                  <span><i class="cue-dot cue-yawn" aria-hidden="true"></i> Mouth open (1.0 s gate)</span>
+                  <strong id="duration-yawn" class="tabular-num">0.0 s</strong>
+                </div>
+                <div class="cue-meter" aria-hidden="true"><span id="bar-yawn" class="cue-fill cue-fill-yawn"></span></div>
+              </div>
+              <div class="duration-item">
+                <div class="duration-row">
+                  <span><i class="cue-dot cue-away" aria-hidden="true"></i> Looking away (1.2 s gate)</span>
+                  <strong id="duration-away" class="tabular-num">0.0 s</strong>
+                </div>
+                <div class="cue-meter" aria-hidden="true"><span id="bar-away" class="cue-fill cue-fill-away"></span></div>
+              </div>
+            </div>
           </div>
-          <p class="disclaimer">Prototype indicators only. Not a substitute for safe driving or certified safety equipment.</p>
+
+          <p class="disclaimer">
+            Prototype indicators only. Not a substitute for attentive driving or certified vehicle safety systems.
+          </p>
         </aside>
       </section>
 
-      <section class="rest-card panel" aria-label="Rest recommendation">
-        <div class="rest-icon" aria-hidden="true">↗</div>
-        <div class="rest-copy">
-          <p class="eyebrow">FATIGUE PATTERN / LAST 10 MINUTES</p>
+      <section class="rest-card panel" aria-label="10-minute rolling fatigue guidance">
+        <div class="rest-main">
           <div class="rest-heading">
-            <h2>Rest recommendation</h2>
+            <p class="eyebrow">Fatigue Pattern · Rolling 10-Minute Window</p>
             <span id="fatigue-level" class="fatigue-level fatigue-normal">Normal</span>
           </div>
+          <h2>Rest recommendation</h2>
           <p id="rest-recommendation" class="rest-recommendation">
             No repeated fatigue pattern detected in the last 10 minutes. Continue taking regular breaks.
           </p>
         </div>
         <div class="fatigue-counts">
-          <span><strong id="fatigue-drowsy">0</strong> drowsy</span>
-          <span><strong id="fatigue-yawning">0</strong> yawns</span>
-          <span><strong id="fatigue-slow-acks">0</strong> slow acknowledgments</span>
+          <div class="fatigue-stat">
+            <span>Drowsy</span>
+            <strong id="fatigue-drowsy" class="tabular-num">0</strong>
+          </div>
+          <div class="fatigue-stat">
+            <span>Yawns</span>
+            <strong id="fatigue-yawning" class="tabular-num">0</strong>
+          </div>
+          <div class="fatigue-stat">
+            <span>Slow Acks (&ge;10s)</span>
+            <strong id="fatigue-slow-acks" class="tabular-num">0</strong>
+          </div>
         </div>
       </section>
 
-      <section class="session-report panel" aria-label="Session report">
-        <div class="panel-heading">
-          <div>
-            <p class="eyebrow">SESSION REPORT</p>
+      <section class="session-report panel" aria-label="Session SQLite event drawer">
+        <div class="drawer-header">
+          <div class="heading-group">
+            <p class="eyebrow">Session Report · SQLite Log</p>
             <h2>Recent safety events</h2>
           </div>
-          <a class="button button-secondary export-button" href="/api/export.csv">Export CSV</a>
+          <div class="drawer-summary-bar">
+            <div class="summary-chip">
+              <span>Total</span>
+              <strong id="summary-total" class="tabular-num">0</strong>
+            </div>
+            <div class="summary-chip">
+              <i class="cue-dot cue-drowsy" aria-hidden="true"></i>
+              <span>Drowsy</span>
+              <strong id="count-drowsy" class="tabular-num">0</strong>
+            </div>
+            <div class="summary-chip">
+              <i class="cue-dot cue-yawn" aria-hidden="true"></i>
+              <span>Yawning</span>
+              <strong id="count-yawning" class="tabular-num">0</strong>
+            </div>
+            <div class="summary-chip">
+              <i class="cue-dot cue-away" aria-hidden="true"></i>
+              <span>Distracted</span>
+              <strong id="count-distracted" class="tabular-num">0</strong>
+            </div>
+            <a class="button button-pill export-button" href="/api/export.csv">Export CSV</a>
+            <button id="drawer-toggle" class="button button-pill drawer-toggle"
+                    type="button" aria-expanded="true" aria-controls="event-drawer-body">
+              Collapse
+            </button>
+          </div>
         </div>
-        <div class="report-summary">
-          <div class="summary-total"><strong id="summary-total">0</strong><span>warning events this session</span></div>
-          <div class="summary-count"><i class="cue-dot cue-drowsy"></i><span>Drowsy</span><strong id="count-drowsy">0</strong></div>
-          <div class="summary-count"><i class="cue-dot cue-yawn"></i><span>Yawning</span><strong id="count-yawning">0</strong></div>
-          <div class="summary-count"><i class="cue-dot cue-away"></i><span>Distracted</span><strong id="count-distracted">0</strong></div>
+
+        <div id="event-drawer-body" class="event-drawer-body">
+          <div class="events-heading">
+            <span>Time</span>
+            <span>Event</span>
+            <span>Duration / Delay</span>
+            <span>EAR / MAR</span>
+          </div>
+          <ol id="recent-events" class="recent-events">
+            <li class="empty-events">No warning events recorded for this session yet.</li>
+          </ol>
         </div>
-        <div class="events-heading"><span>TIME</span><span>EVENT</span><span>DURATION</span><span>EAR / MAR</span></div>
-        <ol id="recent-events" class="recent-events">
-          <li class="empty-events">No warning events recorded for this session yet.</li>
-        </ol>
       </section>
 
       <footer>
-        <span>SMART DRIVER SAFETY SYSTEM</span>
-        <span>Processing stays on this device</span>
+        <span>Smart Driver Safety System · BIS586 Batch B40</span>
+        <span>On-device processing · Local SQLite event log</span>
       </footer>
     </main>
 
@@ -159,7 +316,7 @@
             aria-labelledby="about-title" aria-describedby="about-abstract">
       <div class="about-dialog-header">
         <div>
-          <p class="eyebrow">PROJECT INFORMATION</p>
+          <p class="eyebrow">Project Information</p>
           <h2 id="about-title">About &amp; Abstract</h2>
         </div>
         <button id="about-close" class="about-close" type="button"
